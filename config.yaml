@@ -1,0 +1,33 @@
+# Simplified version of h_pusht_75_cem_online.yaml (stable-worldmodel / H-JEPA).
+seed: 42
+device: cuda
+
+action_dim: 2      # raw Push-T action
+action_block: 5    # frameskip: one level-1 step = 5 raw actions -> 10-dim chunk
+eval_budget: 90    # raw env steps per episode
+receding_horizon: 3  # replan every 3 level-1 steps = 15 raw env steps
+
+model:
+  latent_dim: 384
+  action_queue_size: 4096  # macro latent actions kept from training, for the CEM prior
+  macro_action_dim: 4  # output_dim of level2_action_encoder.SequenceEncoder
+
+level1:
+  horizon: 3         # level-1 steps per plan -> one macro step spans 3 * 5 = 15 raw steps
+  cost_last_n: 2
+  solver:
+    num_samples: 300
+    topk: 30
+    n_steps: 90
+    var_scale: 1.0
+
+level2:
+  # Macro steps to plan, indexed by planning call. Shrinks so the plan always
+  # ends at the episode deadline; a horizon of 1 skips level 2 entirely.
+  horizon: [5, 4, 3, 2, 1, 1]
+  cost_last_n: 1
+  solver:
+    num_samples: 900
+    topk: 18
+    n_steps: 90
+    var_scale: 1.0
