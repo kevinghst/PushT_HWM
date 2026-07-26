@@ -80,7 +80,8 @@ def main():
         actions = planner.plan(obs, goal, steps_taken=steps_taken)
         print(
             f"step {steps_taken:3d} | level-2 horizon "
-            f"{planner.level2_horizon(steps_taken)} | actions {tuple(actions.shape)}"
+            f"{planner.level2_horizon(steps_taken)} | level-1 horizon "
+            f"{cfg.level1.horizon} | actions {tuple(actions.shape)}"
         )
 
         # obs = env.step(actions)  -- executed open-loop, then we replan.
