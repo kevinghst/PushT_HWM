@@ -166,6 +166,28 @@ bf16, global batch 256, L1 loss, DINO-WM learning rates, a checkpoint every epoc
   (`scripts/train_level1_1gpu.sbatch`), ami_jepa at a34c7507349.
 - H200 cluster: 8 GPUs (torchrun, global batch still 256), toward the paper's 100 epochs.
 
+### Phase 1 on the H200 cluster (2026-12-05)
+
+Slurm job 1324272, one 8-GPU H200 node, `scaling` partition, `critical` QOS
+(`scripts/train_level1_8gpu.sbatch`, branch `hwm-pusht-repro-multi-gpu`), run dir
+`~/hwm_runs/level1_8gpu`, started 18:17 UTC. Same run as the L40S one except 8 GPUs and 100
+epochs: global batch 256 = 32 per rank (accelerate shards the loader: still 7,742 steps per
+epoch), bf16, DINO-WM learning rates (constant, not scaled with GPU count), L1 loss, seed 0,
+a numbered checkpoint every epoch (242 MB each).
+- ami_jepa at 8ed9308240a (branch `preview_hjepa_readme`), not the L40S run's a34c7507349;
+  the two differ only in docs, comments and planner configs, not in training code.
+- Data: `~/datasets/hjepa/pusht_noise_{train,val}.h5` -> gaoyue's `lewm-pusht/pusht_expert_*`
+  (18,685 / 21 episodes).
+- 12 loader workers per rank (`NUM_WORKERS=96`); 128 CPUs.
+- One H200 alone, batch 256: 1.82 steps/s (0.55 s/step), 2.1x the L40S.
+- 8 H200s: 9.1-9.25 steps/s averaged over an epoch (0.108 s/step; 2,370 samples/s; 5x one
+  H200, 10.7x the L40S): 14:00 per epoch of training, plus seconds of validation and
+  checkpointing. The rate swings between 7 and 11 steps/s within an epoch, but per-second
+  GPU utilization stays 84-96% (mean 92%), the whole H5 is in the page cache and a third of
+  the CPUs are idle: not data-bound, so more loader workers would not help.
+- 100 epochs: about 23.5 h. Epoch 2 ended 18:46 UTC; expected end about 2026-12-06 17:45 UTC.
+- Losses (L1): epoch 1 train 0.3147 / val 0.2348; epoch 2 train 0.1946 / val 0.2273.
+
 ## Gaps in the paper (Push-T)
 
 The paper doesn't state:
