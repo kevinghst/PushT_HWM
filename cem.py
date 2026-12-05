@@ -13,6 +13,7 @@ class CEMSolver:
         var_scale=1.0,
         momentum_mean=0.0,
         momentum_std=0.0,
+        action_clip=None,
         device="cuda",
         seed=42,
     ):
@@ -25,6 +26,9 @@ class CEMSolver:
         # 1 = never move. Damps the collapse of the search distribution.
         self.momentum_mean = momentum_mean
         self.momentum_std = momentum_std
+        # symmetric box |a| <= action_clip on every sample when there is no prior's
+        # box (level 1, in normalized action units); None: unbounded
+        self.action_clip = action_clip
         self.device = device
         self.gen = torch.Generator(device=device).manual_seed(seed)
 
@@ -39,10 +43,16 @@ class CEMSolver:
             base_mean = torch.zeros(self.action_dim, device=self.device)
             base_std = torch.ones(self.action_dim, device=self.device)
             bounds = None
+            if self.action_clip is not None:
+                c = torch.full((self.action_dim,), float(self.action_clip), device=self.device)
+                bounds = (-c, c)
         else:
             base_mean = prior["mean"].to(self.device)
             base_std = prior["std"].to(self.device)
             bounds = (prior["low"].to(self.device), prior["high"].to(self.device))
+
+        # per iteration: the incumbent's (mean's) cost and the best sample's, each (B,)
+        self.history = []
 
         mean = base_mean.view(1, 1, -1).repeat(n_envs, horizon, 1)
         std = (self.var_scale * base_std).view(1, 1, -1).repeat(n_envs, horizon, 1)
@@ -62,6 +72,7 @@ class CEMSolver:
                 candidates = candidates.clamp(bounds[0], bounds[1])
 
             costs = cost_fn(candidates)
+            self.history.append((costs[:, 0], costs.min(dim=1).values))
             _, elite_idx = costs.topk(self.topk, dim=1, largest=False)
             elites = torch.gather(
                 candidates,

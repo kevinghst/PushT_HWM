@@ -76,11 +76,13 @@ def main():
     obs = torch.rand(n_envs, 1, 3, 224, 224, device=cfg.device)
     goal = torch.rand(n_envs, 1, 3, 224, 224, device=cfg.device)
 
-    for steps_taken in range(0, cfg.eval_budget, planner.replan_interval):
-        actions = planner.plan(obs, goal, steps_taken=steps_taken)
+    for call, steps_taken in enumerate(range(0, cfg.eval_budget, planner.replan_interval)):
+        # (B, H1, action_block * 2) -> raw actions, keeping the steps executed before replanning
+        actions = planner.plan(obs, goal, call=call)
+        actions = actions.reshape(n_envs, -1, cfg.action_dim)[:, : planner.replan_interval]
         print(
             f"step {steps_taken:3d} | level-2 horizon "
-            f"{planner.level2_horizon(steps_taken)} | level-1 horizon "
+            f"{planner.level2_horizon(call)} | level-1 horizon "
             f"{cfg.level1.horizon} | actions {tuple(actions.shape)}"
         )
 

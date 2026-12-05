@@ -70,10 +70,14 @@ class MockHWM(nn.Module):
         )
 
     def encode(self, pixels):
-        """(B, T, C, H, W) -> (B, T, D)."""
+        """(B, T, C, H, W) -> latent of the last step (B, 1, D)."""
         b, t = pixels.shape[:2]
         z = self.encoder(pixels.flatten(0, 1).float())
-        return z.view(b, t, -1)
+        return z.view(b, t, -1)[:, -1:]
+
+    def views(self, z):
+        """The latent per modality; the mock has one."""
+        return {"visual": z}
 
     def encode_macro_actions(self, action_chunks, action_masks):
         """(B, T, L, block_action_dim) primitive chunks -> (B, T, macro_action_dim).
@@ -109,11 +113,12 @@ class MockHWM(nn.Module):
         }
 
     def rollout(self, predictor, z0, actions):
-        """Open-loop rollout of one predictor.
+        """Open-loop rollout of one predictor. The mock predictors are Markov: each step
+        sees only the previous latent, whatever max_context is.
 
         z0:      (B, 1, D)              current latent
         actions: (B, S, T, A)           S candidate action sequences of length T
-        returns: (B, S, T + 1, D)       index 0 is z0 (the context frame)
+        returns: {"visual": (B, S, T + 1, D)}, index 0 is z0 (the context frame)
         """
         b, s, t, _ = actions.shape
         z = z0.expand(b, s, -1).reshape(b * s, -1)
@@ -124,10 +129,10 @@ class MockHWM(nn.Module):
             z = predictor(torch.cat([z, actions[:, step]], dim=-1))
             preds.append(z)
 
-        return torch.stack(preds, dim=1).view(b, s, t + 1, -1)
+        return {"visual": torch.stack(preds, dim=1).view(b, s, t + 1, -1)}
 
-    def rollout_low(self, z0, actions):
+    def rollout_low(self, z0, actions, max_context=None):
         return self.rollout(self.low_predictor, z0, actions)
 
-    def rollout_high(self, z0, macro_actions):
+    def rollout_high(self, z0, macro_actions, max_context=None):
         return self.rollout(self.high_predictor, z0, macro_actions)

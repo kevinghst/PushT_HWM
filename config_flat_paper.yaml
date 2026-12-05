@@ -1,0 +1,27 @@
+# Flat (level-1 only) CEM, the paper's Table 9 setting for start-goal distance 75:
+# horizon 15 level-1 steps, replan every 5 (25 env steps), 1000 samples, 20 elites,
+# 20 iterations, no variance EMA. Budget 90 here; eval_budget=125 for the paper's B = 25.
+seed: 42
+device: cuda
+
+action_dim: 2      # raw Push-T action
+action_block: 5    # frameskip: one level-1 step = 5 raw actions -> 10-dim chunk
+eval_budget: 90    # raw env steps per episode
+receding_horizon: 5  # replan every 5 level-1 steps = 25 raw env steps
+
+cost:
+  metric: l1           # l1 (the paper's) | l2
+  proprio_weight: 1.0  # weight of the proprio view, when the latent has one
+row_chunk: null        # rollouts over n_envs * num_samples rows in chunks of this many (null: all)
+
+level1:
+  horizon: 15        # level-1 steps per plan
+  cost_last_n: 1
+  max_context: null  # latents each rollout step looks back on; null: the predictor's window
+  solver:
+    num_samples: 1000
+    topk: 20
+    n_steps: 20
+    var_scale: 1.0
+
+level2: null  # flat planning

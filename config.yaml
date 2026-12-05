@@ -7,7 +7,12 @@ action_block: 5    # frameskip: one level-1 step = 5 raw actions -> 10-dim chunk
 eval_budget: 90    # raw env steps per episode
 receding_horizon: 3  # replan every 3 level-1 steps = 15 raw env steps
 
-model:
+cost:
+  metric: l1           # l1 (the paper's) | l2
+  proprio_weight: 1.0  # weight of the proprio view, when the latent has one
+row_chunk: null        # rollouts over n_envs * num_samples rows in chunks of this many (null: all)
+
+model:  # mock model only (main.py)
   latent_dim: 384
   action_queue_size: 4096  # macro latent actions kept from training, for the CEM prior
   macro_action_dim: 4  # output_dim of level2_action_encoder.SequenceEncoder
@@ -15,6 +20,7 @@ model:
 level1:
   horizon: 3         # level-1 steps per plan -> one macro step spans 3 * 5 = 15 raw steps
   cost_last_n: 2
+  max_context: null  # latents each rollout step looks back on; null: the predictor's window
   solver:
     num_samples: 300
     topk: 30
@@ -26,6 +32,7 @@ level2:
   # ends at the episode deadline; a horizon of 1 skips level 2 entirely.
   horizon: [5, 4, 3, 2, 1, 1]
   cost_last_n: 1
+  max_context: null
   solver:
     num_samples: 900
     topk: 18

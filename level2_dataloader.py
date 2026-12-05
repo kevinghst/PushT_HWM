@@ -6,7 +6,8 @@ Implements the training data scheme from the HWM paper (Section 2.5 + Appendix B
 
 Each sample contains:
   - N randomly-placed waypoint observations within a trajectory segment
-  - N-1 primitive-action chunks (zero-padded to fixed length) between consecutive waypoints
+  - N-1 primitive-action chunks (zero-padded to fixed length) between consecutive waypoints,
+    normalized with the level-1 model's action statistics, and their padding mask
 
 Paper setup: segment lengths drawn from 25–70 raw timesteps (= 5–14 level-1 steps
 with frameskip=5), N=5 waypoints, giving 4 high-level transitions per sample.
@@ -43,6 +44,12 @@ CONFIG = {
 
     "keys_to_load": ["pixels", "action", "proprio", "state"],
     "keys_to_cache": ["action", "proprio", "state"],
+
+    # Raw actions are normalized as (a - mean) / std with the statistics the level-1
+    # model was trained with (ami_jepa's dataset `action_mean` / `action_std`), so a
+    # macro action pools the same action space level-1 planning searches.
+    "action_mean": None,
+    "action_std": None,
 }
 
 
@@ -56,8 +63,10 @@ class HWMPushTDataset:
     Returns one dict per sample:
       pixels  : (N,   C, H, W)             waypoint observations
       action  : (N-1, pad_len, fs*act_dim) action chunks between waypoints,
-                                            zero-padded and flattened over
-                                            (frameskip, action_dim)
+                                            normalized, zero-padded and flattened
+                                            over (frameskip, action_dim)
+      action_mask : (N-1, pad_len) bool     True = padding (SequenceEncoder's
+                                            action_masks convention)
       proprio : (N,   proprio_dim)
       state   : (N,   state_dim)
 
@@ -76,6 +85,8 @@ class HWMPushTDataset:
         keys_to_load: list[str] | None = None,
         keys_to_cache: list[str] | None = None,
         transform: Callable[[dict], dict] | None = None,
+        action_mean=None,
+        action_std=None,
     ) -> None:
         self.h5_path = Path(h5_path)
         self.frameskip = frameskip
@@ -83,6 +94,10 @@ class HWMPushTDataset:
         self.span_low = sample_range_low
         self.span_high = sample_range_high
         self.transform = transform
+        if (action_mean is None) != (action_std is None):
+            raise ValueError("give both action_mean and action_std, or neither")
+        self.action_mean = None if action_mean is None else torch.as_tensor(action_mean, dtype=torch.float32)
+        self.action_std = None if action_std is None else torch.as_tensor(action_std, dtype=torch.float32)
 
         # Maximum single-chunk length:
         # worst case is span_high with N-2 interior gaps each of size 1,
@@ -166,7 +181,10 @@ class HWMPushTDataset:
 
         # Load raw actions: (window, action_dim) → (n_l1, frameskip, action_dim)
         src_a = self._cache["action"] if "action" in self._cache else self.h5_file["action"]
-        action_l1 = torch.from_numpy(src_a[g_start:g_end]).reshape(n_l1, self.frameskip, -1)
+        action = torch.from_numpy(src_a[g_start:g_end]).float()
+        if self.action_mean is not None:
+            action = (action - self.action_mean) / self.action_std
+        action_l1 = action.reshape(n_l1, self.frameskip, -1)
 
         # Load observations subsampled to level-1 resolution
         obs_l1: dict[str, torch.Tensor] = {}
@@ -198,6 +216,8 @@ class HWMPushTDataset:
             for i in range(self.N - 1)
         ])
         out["action"] = chunks.flatten(start_dim=2)  # (N-1, pad_len, fs*act_dim)
+        gaps = waypoints[1:] - waypoints[:-1]  # (N-1,) chunk lengths in level-1 steps
+        out["action_mask"] = torch.arange(self.pad_len)[None] >= gaps[:, None]
 
         return out
 
@@ -214,6 +234,8 @@ if __name__ == "__main__":
         sample_range_high=CONFIG["sample_range_high"],
         keys_to_load=CONFIG["keys_to_load"],
         keys_to_cache=CONFIG["keys_to_cache"],
+        action_mean=CONFIG["action_mean"],
+        action_std=CONFIG["action_std"],
     )
 
     print(f"Dataset length: {len(dataset)}")

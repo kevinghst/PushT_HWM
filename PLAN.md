@@ -1,0 +1,177 @@
+# Reproducing HWM's Push-T results: plan
+
+Paper: "Hierarchical Planning with Latent World Models", [arXiv:2604.03208](https://arxiv.org/abs/2604.03208) (read from v3).
+Agreed 2026-12-03.
+
+## Target
+
+Push-T success rates, paper Table 2, DINO-WM model:
+
+| start-to-goal distance (env steps) | 25 | 50 | 75 |
+|---|---|---|---|
+| flat planning | 84% | 55% | 17% |
+| hierarchical planning (HWM) | 89% | 78% | **61%** |
+
+Our main target is the 75-step column.
+
+## Data and evaluation (reused from ami_jepa's H-JEPA reproduction)
+
+- Code: `~/amilabs/research/ami_jepa`, conda env `ami_jepa`, `HJEPA_HOME=~/hjepa_data`.
+- Training data: `$HJEPA_HOME/pusht_expert_train.h5` (18,685 episodes, 2.34M frames, 224 px,
+  2-d relative actions, 4-d proprio = agent position + velocity) and `pusht_expert_val.h5`.
+  The paper used DINO-WM's own Push-T data (18,500 trajectories) instead.
+- Eval tasks: `$HJEPA_HOME/tasks/pusht_goal_offset_75_val.pkl`. 50 start/goal pairs 75 steps
+  apart on validation trajectories. Success = block within 20 px and pi/9 rad of the goal at
+  any executed step. Tasks that succeed leave the batch.
+- Eval loop: ami_jepa's `planning/mpc.py` `MPCPlanner`. Our hierarchical planner plugs in as
+  its sub-planner: `plan(obs_0, obs_g, actions, step) -> (normalized actions (b, t, 10), _)`.
+  The loop converts actions back to raw units before the env runs them.
+- For reference, LeWM with flat planning scores about 47% on these 50 tasks in ami_jepa.
+
+## Decisions
+
+| topic | decision |
+|---|---|
+| lower-level model | retrain DINO-WM on `pusht_expert` with ami_jepa's `train.py`: frozen DINOv2 ViT-S/14 patch features, ViT predictor, 10-dim action chunks (5 raw steps), training window of 3 frames |
+| upper-level model | larger predictor over the same frozen features, 5 random waypoints per sample, transformer macro-action encoder, macro-action statistics queue (4096) saved with the checkpoint |
+| training loss | teacher-forced, L1 (the paper's), with no rollout loss |
+| planning cost | a setting, default L1 |
+| upper level at horizon 1 | skipped; the lower level aims at the real goal. The alternative is not run. |
+| rollout history during planning (`max_context`) | a setting per level. Default is the full training window, 3 lower and 4 upper (DINO-WM's planner behaviour); 1 (what H-JEPA uses) is an ablation. The window slides: each step looks back on at most that many latents, starting from 1 real frame. |
+| episode budget | run both 90 and 125 env steps (schedules below) |
+| horizon schedules | hard-coded lists for now; a rule-based schedule may come later |
+| original HWM code/configs | not available; paper gaps are filled from ami_jepa / DINO-WM defaults |
+
+### Budget 90 (ami_jepa's H-JEPA eval; `config.yaml` / `config_hwm_paper.yaml`)
+
+Lower-level steps are 5 env steps. Replan every 3 lower-level steps (15 env steps).
+
+| call | env steps before | upper horizon | lower horizon | lower level aims at | env steps executed |
+|---|---|---|---|---|---|
+| 1 | 0 | 5 | 3 | first predicted waypoint | 15 |
+| 2 | 15 | 4 | 3 | first predicted waypoint | 15 |
+| 3 | 30 | 3 | 3 | first predicted waypoint | 15 |
+| 4 | 45 | 2 | 3 | first predicted waypoint | 15 |
+| 5 | 60 | 1 (skipped) | 3 | real goal | 15 |
+| 6 | 75 | 1 (skipped) | 3 | real goal | 15 |
+
+### Budget 125 (the paper's Table 10 setting for distance 75)
+
+`receding_horizon: 5`, `level1.horizon: 5`, `level2.horizon: [5, 4, 3, 2, 1]`.
+
+| call | env steps before | upper horizon | lower horizon | lower level aims at | env steps executed |
+|---|---|---|---|---|---|
+| 1 | 0 | 5 | 5 | first predicted waypoint | 25 |
+| 2 | 25 | 4 | 5 | first predicted waypoint | 25 |
+| 3 | 50 | 3 | 5 | first predicted waypoint | 25 |
+| 4 | 75 | 2 | 5 | first predicted waypoint | 25 |
+| 5 | 100 | 1 (skipped) | 5 | real goal | 25 |
+
+The 125 comes from Table 10's B = 25 lower-level steps x 5 env steps. The paper doesn't
+state 125 directly. This schedule spends exactly that budget.
+
+### Paper planner settings, distance 75
+
+- Flat (Table 9): 1000 samples, 20 elites, 20 iterations, variance smoothing 0, horizon 15,
+  replan every 5 lower-level steps, B = 25.
+- Hierarchical (Table 10), upper level: 1200 samples, 10 elites, 20 iterations, variance
+  smoothing 0.9, horizon 5.
+- Hierarchical (Table 10), lower level: 1200 samples, 10 elites, 20 iterations, variance
+  smoothing 0.8, horizon 5.
+- The upper level's search starts from the mean and spread of the saved macro-action queue,
+  and samples are clipped to its 2%/98% quantiles. The lower level starts from zero mean and
+  unit spread.
+
+## Problems to fix in the existing code
+
+1. `level2_dataloader.py` pads action chunks with zeros but doesn't return a padding mask,
+   which `SequenceEncoder` needs. A zero can also be a real action.
+2. Level-2 actions aren't normalized. They must use the same normalization as level 1, so
+   the macro actions and the lower level's planned actions mean the same thing.
+3. Planning cost is squared error. Make it a setting, default L1 (see Decisions).
+4. Rollouts look back only one latent. Make it the `max_context` setting (see Decisions).
+5. Minor:
+   - episodes shorter than 80 frames are dropped (about 11%);
+   - the span range is 25-75 rather than the paper's 25-70;
+   - queue statistics are collected with dropout on.
+
+Kept as is: the hard-coded upper-level horizon list (one list per budget), and skipping the
+upper level at horizon 1.
+
+## Phases and checks
+
+0. **Wiring.** Keep the code here and import ami_jepa (env, normalization, tasks, MPC loop).
+   Our planner becomes a sub-planner. Fix problems 1-2.
+   *Check:* plan an existing LeWM Push-T checkpoint through our wiring and land near
+   ami_jepa's own flat result (about 47%).
+1. **Lower-level DINO-WM.** Train on `pusht_expert` with ami_jepa. Before that run, DINO-WM
+   training on one GPU was limited by data loading (about 5.5 h per epoch), so use several
+   GPUs, or store the DINOv2 features once (about 350 GB at half precision; also used in
+   phase 2).
+   *Check:* about 85-90% at distance 25 (tasks built from the validation file the same way),
+   and about 17% flat at distance 75 with the Table 9 settings. A flat result far from 17%
+   tells us how this eval differs from the paper's.
+2. **Upper-level model.** Train it over the frozen features.
+   *Check:* on validation data, the predicted next waypoint beats copying the current frame
+   at every gap length, and the saved macro-action statistics look sensible.
+3. **Hierarchical planning.** Run the real model with the 90 and 125 schedules on the
+   distance-75 tasks, 3 planner seeds each.
+   *Check:* against 61%. If short, vary `max_context` (1 vs full window), L1 vs squared error,
+   whether the cost includes position and velocity, and the macro-action size.
+
+## Progress log
+
+### Phase 0 (2026-12-04): wiring, on ami_jepa's released LeWM / HWM-l2 checkpoints (seed 42)
+
+Code: `ami_bridge.py` (model adapter + MPC sub-planner), `eval_pusht.py` (runner),
+`config_flat_paper.yaml`, `config_hwm_paper_125.yaml`; settings `cost.metric`,
+`level{1,2}.max_context`, `level1.solver.action_clip`, `row_chunk`.
+
+| check | result |
+|---|---|
+| ami_jepa's GD flat planner run through `eval_pusht.py` | 36%, identical to ami_jepa's own recorded 36%: tasks, budget and success rule wired the same |
+| our rollout vs ami_jepa's | GD's plan scores best in our adapter under the history it was optimized with (1): same rollout |
+| our CEM, first call, 10 tasks, model cost (L1) | do nothing 1.09, GD 0.66, CEM at paper settings 0.85, CEM at 5x iterations / 4x samples 0.69: CEM correct but weak in the 150-d flat search |
+| flat CEM, paper Table 9 settings, LeWM, 50 tasks | 2% (also 2% replanning every 2 steps, L1 or L2, history 1; 0-2% with a +-3 / +-4 clip) |
+| flat CEM with 20x the compute (100 iterations, 4000 samples, 40 elites; replan every 2, history 1), with and without a +-3 clip | 0% and 0%. Per call, the model believes the plan reaches cost about 0.5, but the observed cost at the next call stays about 1.1: the plan exploits the model |
+| ami_jepa's own MPC-CEM (LeWM paper settings: horizon 5, replan 5, 300 samples, 30 elites, 30 iterations), same checkpoint and tasks | 4%; our CEM at those settings 0%. CEM fails on this checkpoint whoever implements it; not a bug in ours |
+| hierarchical CEM on ami_jepa's HWM-l2, its schedule (level 1 horizon 2, replan 2, level 2 [8,7,6,5,4,3,2,1,1], history 1) | 34%; ami_jepa's GD on the same checkpoint 44-52%. In both, tasks succeed only in the last calls, after level 2 drops out |
+
+Findings:
+- CEM at the paper's sizes is much weaker than ami_jepa's GD on LeWM; the paper tuned it
+  for DINO-WM, so this does not by itself predict DINO-WM results.
+- Level-1 CEM proposes actions far outside the data (up to 17-23 normalized std; data within
+  about +-7, 99.9% within +-4). The paper doesn't mention clipping; `action_clip` is a
+  setting, off by default.
+- Level-2 data: random reads from `pusht_expert_train.h5` take about 170 ms per 5-frame
+  sample on a cold cache.
+
+### Level-1 training benchmark (2026-12-04, one L40S, Slurm jobs 299809-299811)
+
+ami_jepa `train.py env=pusht_expert encoder=dinov2_dinowm has_decoder=false
+objective._target_=hwm_objectives.LatentL1 training.batch_size=256`, 24 loader workers:
+- fp32 at batch 256 runs out of memory (8 and 24 workers); bf16 fits, 36 GB peak.
+- bf16: 1.16 s per step steady, GPU 100% busy: compute-bound, not data-bound, so caching
+  DINOv2 features would save little.
+- One epoch (every window start) = 7,742 steps at batch 256, about 2.5 h on one GPU.
+  The paper's 100 epochs: about 10 days on one GPU, about 1.3 days on 8 if scaling holds.
+- Scripts and logs: `~/hwm_runs/bench/`.
+
+### Phase 1 launch (2026-12-05)
+
+`scripts/train_level1.sh RUN_DIR NGPU EPOCHS` (ami_jepa `train.py`, `env=pusht_h5`, which is
+the same file as `pusht_expert` under ami_jepa's new data layout `$DATASET_DIR/hjepa/pusht_noise_*.h5`;
+bf16, global batch 256, L1 loss, DINO-WM learning rates, a checkpoint every epoch).
+- This cluster: 1 L40S, 10 epochs, Slurm job 305014, run dir `~/hwm_runs/level1_1gpu`
+  (`scripts/train_level1_1gpu.sbatch`), ami_jepa at a34c7507349.
+- H200 cluster: 8 GPUs (torchrun, global batch still 256), toward the paper's 100 epochs.
+
+## Gaps in the paper (Push-T)
+
+The paper doesn't state:
+- how start/goal pairs are drawn, the episode count, the success rule, or the seeds;
+- which latent the cost compares (patches only, or patches plus proprio);
+- the macro-action size on Push-T (4 is Franka's; we use 4);
+- learning rates, and what an "epoch" means;
+- whether the 25-70 span is in raw or lower-level steps;
+- whether the upper level shares the frozen encoder (we assume it does).
