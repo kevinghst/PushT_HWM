@@ -234,6 +234,14 @@ every save from 1024 seeded training segments with dropout off. Checkpoints ever
 - Phase-2 check (validation, 420 segments; first predicted waypoint from one real latent vs
   copying the current latent): passes at every gap from epoch 10. Epoch 20: L1 0.258 vs 0.330
   at gap 1, 0.317 vs 0.528 at gap 3, 0.405 vs 0.659 at gap 6.
+- **Done**: 500 epochs (67,500 steps) in 3 h 05 m, finished 20:29 UTC. Final train L1 0.175,
+  validation L1 (teacher-forced, all predictions) 0.270. Phase-2 check at epoch 500 passes at
+  every gap: 0.224 vs 0.330 (gap 1), 0.295 vs 0.528 (gap 3), 0.434 vs 0.659 (gap 6).
+  Checkpoints `epoch_{50..500}.pt`, queue (4096, 4).
+- Hierarchical planning cost (job 1328194, d = 75, Table 10 settings, epoch-50 level 2, 10
+  tasks on 1 H200, fp32): planning call 0 (level 2 at horizon 5 plus level 1) took 79 min. The
+  job hit its 2 h limit during call 1. The other calls are cheaper (level-2 horizons 4, 3, 2,
+  then none), so a full 5-call episode batch is roughly 4-6.5 h per 10 tasks.
 
 ## Gaps in the paper (Push-T)
 
