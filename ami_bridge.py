@@ -8,6 +8,8 @@ loop, with this repo's HWM planner as the MPC loop's sub-planner.
 Needs ami_jepa's root on sys.path (eval_pusht.py puts it there).
 """
 
+from pathlib import Path
+
 import numpy as np
 import torch
 from omegaconf import OmegaConf
@@ -38,11 +40,17 @@ class AmiHWM:
     at once), to bound memory for large latents.
     """
 
-    def __init__(self, wm, use_level2, row_chunk=None, clip_quantiles=(0.02, 0.98)):
+    def __init__(self, wm, use_level2, row_chunk=None, clip_quantiles=(0.02, 0.98), level2_ckpt=None):
         levels = list(wm.levels) if isinstance(wm, HJEPAContainer) else [wm]
-        if use_level2 and len(levels) < 2:
-            raise ValueError("level-2 planning needs a model with at least two levels")
         self.low = levels[0]
+        if use_level2 and level2_ckpt is not None:
+            # a level 2 trained on its own over this level 1 (train_level2.py)
+            from level2_model import load_level2
+
+            levels = [self.low, load_level2(Path(level2_ckpt).expanduser(), self.low)]
+            print(f"[hwm] level 2 from {level2_ckpt}")
+        if use_level2 and len(levels) < 2:
+            raise ValueError("level-2 planning needs a model with at least two levels, or level2.checkpoint")
         self.high = levels[1] if use_level2 else None
         self.row_chunk = row_chunk
         self.clip_quantiles = tuple(clip_quantiles)
@@ -60,24 +68,27 @@ class AmiHWM:
 
     # ------------------------------------------------------------- rollouts
 
-    def _rollout(self, level, z0: State, cond: State, act_encoded, max_context):
-        rows = next(iter(cond.values())).shape[0]
-        chunk = self.row_chunk or rows
-        outs = [
-            level.rollout(
-                z0.select_batch(slice(s, s + chunk)),
+    def _rollout(self, level, z: State, n_samples, cond: State, act_encoded, max_context, keep_last):
+        """z: (B, 1, ...) one context per env; cond: (B * S, T, ...), sample-major per env.
+        Rows run in chunks of `row_chunk`, each expanding its own contexts. keep_last:
+        keep only the context and the last `keep_last` steps of each rollout (what a cost
+        on the last steps reads), so the full T + 1 never exists for all rows at once."""
+        n_rows = next(iter(cond.values())).shape[0]
+        env_of_row = torch.arange(n_rows, device=self.device) // n_samples
+        chunk = self.row_chunk or n_rows
+        outs = []
+        for s in range(0, n_rows, chunk):
+            emb = level.rollout(
+                z.select_batch(env_of_row[s : s + chunk]),
                 cond.select_batch(slice(s, s + chunk)),
                 obs_encoded=True,
                 act_encoded=act_encoded,
                 max_context=max_context,
             )[EMB]
-            for s in range(0, rows, chunk)
-        ]
+            if keep_last is not None and emb.shape[1] > keep_last + 1:
+                emb = torch.cat([emb[:, :1], emb[:, -keep_last:]], dim=1)
+            outs.append(emb)
         return torch.cat(outs)
-
-    def _expand(self, z: State, n_envs, n_samples) -> State:
-        rows = torch.arange(n_envs, device=self.device).repeat_interleave(n_samples)
-        return z.select_batch(rows)
 
     def _as_views(self, emb, b, s, z_like):
         """(B * S, T + 1, ...) -> {view: (B, S, T + 1, ...)} in level 1's latent shape."""
@@ -87,21 +98,23 @@ class AmiHWM:
             for k, v in self.views(State({EMB: emb})).items()
         }
 
-    def rollout_low(self, z: State, actions, max_context=None):
-        """actions (B, S, T, A) normalized action chunks -> {view: (B, S, T + 1, ...)}."""
+    def rollout_low(self, z: State, actions, max_context=None, keep_last=None):
+        """actions (B, S, T, A) normalized action chunks -> {view: (B, S, T + 1, ...)}
+        (with keep_last: the context and the last keep_last steps)."""
         b, s, t, a = actions.shape
         cond = State({self.low.action_key: actions.reshape(b * s, t, a)})
-        emb = self._rollout(self.low, self._expand(z, b, s), cond, False, max_context)
+        emb = self._rollout(self.low, z, s, cond, False, max_context, keep_last)
         return self._as_views(emb, b, s, z)
 
-    def rollout_high(self, z: State, macro_actions, max_context=None):
+    def rollout_high(self, z: State, macro_actions, max_context=None, keep_last=None):
         """macro_actions (B, S, T, macro_dim) -> {view: (B, S, T + 1, ...)} in level 1's
-        latent space (the identity upper encoder's)."""
+        latent space: level 2 either shares level 1's latent (level2_model.Level2) or
+        re-encodes it with an identity upper encoder (ami_jepa's HWM)."""
         b, s, t, m = macro_actions.shape
-        z2 = self.high.encode_obs(as_input(z))
+        z2 = z if getattr(self.high, "shares_level1_latent", False) else self.high.encode_obs(as_input(z))
         embed = _unwrap(self.high.action_encoder).embed
         cond = State({EMB: embed(macro_actions.reshape(b * s, t, m)).squeeze(-2)})
-        emb = self._rollout(self.high, self._expand(z2, b, s), cond, True, max_context)
+        emb = self._rollout(self.high, z2, s, cond, True, max_context, keep_last)
         return self._as_views(emb, b, s, z)
 
     def macro_action_prior(self):
@@ -142,7 +155,12 @@ class HWMSubPlanner:
                 f"the model's are {action_dim}"
             )
         use_level2 = cfg.get("level2") is not None
-        self.model = AmiHWM(wm, use_level2, row_chunk=cfg.get("row_chunk"))
+        self.model = AmiHWM(
+            wm,
+            use_level2,
+            row_chunk=cfg.get("row_chunk"),
+            level2_ckpt=cfg.level2.get("checkpoint") if use_level2 else None,
+        )
         self.preprocessor = preprocessor
         self.device = self.model.device
         level1 = CEMSolver(action_dim=action_dim, device=self.device, seed=cfg.seed, **cfg.level1.solver)

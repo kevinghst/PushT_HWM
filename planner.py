@@ -23,8 +23,9 @@ to the level-1 rollout.
 The model interface (see ami_bridge.AmiHWM):
     encode(obs)                        -> opaque latent of the current step
     views(z)                           -> {view: (B, 1, ...)}
-    rollout_low(z, a, max_context)     -> {view: (B, S, T + 1, ...)}, index 0 = context
-    rollout_high(z, u, max_context)    -> same, over macro actions
+    rollout_low(z, a, max_context, keep_last) -> {view: (B, S, T + 1, ...)}, index 0 = context
+                                          (keep_last: only the context and the last steps)
+    rollout_high(z, u, max_context, keep_last) -> same, over macro actions
     macro_action_prior()               -> {"mean", "std", "low", "high"} (macro_dim,)
 """
 
@@ -120,7 +121,8 @@ class HierarchicalPlanner:
             l2, cost = self.cfg.level2, self._cost(self.cfg.level2)
             macro_actions = self.level2_solver.solve(
                 cost_fn=lambda u: cost(
-                    self.model.rollout_high(z, u, l2.get("max_context")), goal_views
+                    self.model.rollout_high(z, u, l2.get("max_context"), keep_last=l2.cost_last_n),
+                    goal_views,
                 ),
                 n_envs=n_envs,
                 horizon=h2,
@@ -133,7 +135,9 @@ class HierarchicalPlanner:
 
         l1, cost = self.cfg.level1, self._cost(self.cfg.level1)
         return self.level1_solver.solve(
-            cost_fn=lambda a: cost(self.model.rollout_low(z, a, l1.get("max_context")), subgoal),
+            cost_fn=lambda a: cost(
+                self.model.rollout_low(z, a, l1.get("max_context"), keep_last=l1.cost_last_n), subgoal
+            ),
             n_envs=n_envs,
             horizon=self.level1_horizon(call),
         )

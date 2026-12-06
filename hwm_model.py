@@ -131,8 +131,8 @@ class MockHWM(nn.Module):
 
         return {"visual": torch.stack(preds, dim=1).view(b, s, t + 1, -1)}
 
-    def rollout_low(self, z0, actions, max_context=None):
+    def rollout_low(self, z0, actions, max_context=None, keep_last=None):
         return self.rollout(self.low_predictor, z0, actions)
 
-    def rollout_high(self, z0, macro_actions, max_context=None):
+    def rollout_high(self, z0, macro_actions, max_context=None, keep_last=None):
         return self.rollout(self.high_predictor, z0, macro_actions)
