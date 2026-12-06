@@ -205,7 +205,7 @@ existing d = 75 file, and d = 25 converted the same way (ami_jepa's
 | distance | seed | success | paper (DINO-WM, flat) |
 |---|---|---|---|
 | 25 | 42, 43, 44 | 88%, 88%, 90% (mean 88.7%; 41 min each on one H200) | 84% |
-| 75 | 42, 43, 44 | rerunning (job 1328181): the first try ran out of memory | 17% |
+| 75 | 42, 43, 44 | **deferred**: first try ran out of memory; the rerun (job 1328181) was cancelled 2026-12-06 before starting, to free the critical slot. Resubmit with `~/hwm_runs/level1_8gpu/eval/flat_d75.evals` (3 GPUs, ~9 h estimated) | 17% |
 
 The five evals run as one 5-GPU job (`scripts/eval_pusht_pack.sbatch`; critical allows 2
 running jobs per user). `ami_bridge.py` needed two fixes for ami_jepa at 8ed9308240a: `BaseHJEPA` became `HJEPA`
