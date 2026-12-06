@@ -28,6 +28,8 @@ The model interface (see ami_bridge.AmiHWM):
     macro_action_prior()               -> {"mean", "std", "low", "high"} (macro_dim,)
 """
 
+import math
+
 import torch
 
 
@@ -82,6 +84,19 @@ class HierarchicalPlanner:
             )
         return schedule[call]
 
+    def level1_horizon(self, call):
+        """Level-1 steps to plan on planning call `call` (0-based): `level1.horizon`, or,
+        with `level1.cap_to_budget`, the paper's single-level rule h_t = min(h, B - t)
+        (appendix B), B and t in level-1 steps (B = eval_budget / action_block, t = call *
+        receding_horizon). Never below what the call executes, min(h, receding_horizon)."""
+        l1 = self.cfg.level1
+        h = l1.horizon
+        if not l1.get("cap_to_budget", False):
+            return h
+        budget = math.ceil(self.cfg.eval_budget / self.cfg.action_block)
+        left = budget - call * self.cfg.receding_horizon
+        return max(min(h, left), min(h, self.cfg.receding_horizon))
+
     def _cost(self, level_cfg):
         return lambda preds, goal: goal_cost(
             preds, goal, level_cfg.cost_last_n, self.metric, self.proprio_weight
@@ -120,5 +135,5 @@ class HierarchicalPlanner:
         return self.level1_solver.solve(
             cost_fn=lambda a: cost(self.model.rollout_low(z, a, l1.get("max_context")), subgoal),
             n_envs=n_envs,
-            horizon=l1.horizon,
+            horizon=self.level1_horizon(call),
         )

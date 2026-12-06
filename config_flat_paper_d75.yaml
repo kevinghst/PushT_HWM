@@ -1,0 +1,29 @@
+# Flat (level-1 only) CEM, the paper's Table 9 row for Push-T d = 75: replan every k = 5
+# level-1 steps, budget B = 25 level-1 steps (125 env steps), 20 elites, 20 iterations,
+# 1000 samples, no variance EMA, horizon h = 15 capped by the budget left,
+# h_t = min(h, B - t) (appendix B): 15, 15, 15, 10, 5.
+seed: 42
+device: cuda
+
+action_dim: 2      # raw Push-T action
+action_block: 5    # frameskip: one level-1 step = 5 raw actions -> 10-dim chunk
+eval_budget: 125   # raw env steps per episode (B = 25 level-1 steps)
+receding_horizon: 5  # k
+
+cost:
+  metric: l1           # l1 (the paper's) | l2
+  proprio_weight: 1.0  # weight of the proprio view, when the latent has one
+row_chunk: null        # rollouts over n_envs * num_samples rows in chunks of this many (null: all)
+
+level1:
+  horizon: 15
+  cap_to_budget: true
+  cost_last_n: 1
+  max_context: null  # null: the predictor's window (3)
+  solver:
+    num_samples: 1000
+    topk: 20
+    n_steps: 20
+    var_scale: 1.0
+
+level2: null  # flat planning

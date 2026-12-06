@@ -15,7 +15,12 @@ from omegaconf import OmegaConf
 from cem import CEMSolver
 from planner import HierarchicalPlanner
 
-from models.h_jepa import BaseHJEPA, as_input
+from models.h_jepa import as_input
+
+try:  # ami_jepa before bd7271a5283 (2026-11-24) split the container into BaseHJEPA / HJEPA
+    from models.h_jepa import BaseHJEPA as HJEPAContainer
+except ImportError:
+    from models.h_jepa import HJEPA as HJEPAContainer
 from models.modules import _unwrap
 from models.state import EMB, State
 from utils import move_to_device
@@ -34,7 +39,7 @@ class AmiHWM:
     """
 
     def __init__(self, wm, use_level2, row_chunk=None, clip_quantiles=(0.02, 0.98)):
-        levels = list(wm.levels) if isinstance(wm, BaseHJEPA) else [wm]
+        levels = list(wm.levels) if isinstance(wm, HJEPAContainer) else [wm]
         if use_level2 and len(levels) < 2:
             raise ValueError("level-2 planning needs a model with at least two levels")
         self.low = levels[0]
@@ -115,7 +120,19 @@ class HWMSubPlanner:
     MPC loop passes its runtime objects (wm, action_dim, preprocessor, ...) and calls
     plan() once per planning call with that call's index as `step`; it executes the
     first `n_taken_actions` returned chunks, normalized (the evaluator denormalizes).
+
+    planner.HierarchicalPlanner decides every call's horizons itself (level 2's schedule,
+    level 1's `horizon` / `cap_to_budget`), so the class sets `decides_horizon`: current
+    ami_jepa's MPC loop then passes no `horizon=` and only resets `horizon_policy`.
     """
+
+    decides_horizon = True
+
+    class _OwnHorizons:
+        """The MPC loop's per-episode hook; planner.py's schedules are stateless."""
+
+        def reset(self):
+            pass
 
     def __init__(self, hwm, wm, action_dim, preprocessor, **_):
         cfg = OmegaConf.create(OmegaConf.to_container(OmegaConf.create(hwm), resolve=True))
@@ -138,7 +155,8 @@ class HWMSubPlanner:
                 **cfg.level2.solver,
             )
         self.planner = HierarchicalPlanner(self.model, level1, level2, cfg)
-        self.horizon = cfg.level1.horizon  # read and set back by the MPC loop
+        self.horizon = cfg.level1.horizon  # read and set back by older ami_jepa MPC loops
+        self.horizon_policy = self._OwnHorizons()
         self.logging_prefix = "plan_0"
 
     @torch.inference_mode()
