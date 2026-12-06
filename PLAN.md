@@ -192,6 +192,26 @@ a numbered checkpoint every epoch (242 MB each).
   0.2063, 100: 0.1478 / 0.2045; lowest val 0.2036 at epoch 77. Val (21 episodes) is flat
   within about 0.002 after epoch 40.
 
+### Phase 1 check: flat planning with the 8-GPU level 1 (2026-12-06, epoch 100)
+
+Paper Table 9 settings (`config_flat_paper_d{25,75}.yaml`; budget B = 10 / 25 level-1 steps,
+horizon capped by the budget left, h_t = min(h, B - t), now `level1.cap_to_budget`), 50 tasks
+each, `row_chunk=3000` (all rows at once runs out of memory on an H200). Tasks: the
+existing d = 75 file, and d = 25 converted the same way (ami_jepa's
+`scripts/hjepa/tasks/pusht.py`) from H-JEPA's `goal_offset_25_val.pt` (copy in
+`~/stable-wm-lejepa/lejepa_code/assets/eval_trajs/pusht/`; same 21 val episodes) to
+`$DATASET_DIR/hjepa/tasks/pusht_goal_offset_25_val.pkl`. Results in `~/hwm_runs/level1_8gpu/eval/`.
+
+| distance | seed | success | paper (DINO-WM, flat) |
+|---|---|---|---|
+| 25 | 42 | 88% (41 min on one H200) | 84% |
+| 25 | 43, 44 | running (jobs 1327905-06) | |
+| 75 | 42, 43, 44 | running (jobs 1327902-04) | 17% |
+
+`ami_bridge.py` needed two fixes for ami_jepa at 8ed9308240a: `BaseHJEPA` became `HJEPA`
+(bd7271a5283), and the MPC loop now asks a sub-planner that picks its own horizons to say so
+(`decides_horizon`, `horizon_policy`).
+
 ## Gaps in the paper (Push-T)
 
 The paper doesn't state:
