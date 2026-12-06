@@ -205,10 +205,11 @@ existing d = 75 file, and d = 25 converted the same way (ami_jepa's
 | distance | seed | success | paper (DINO-WM, flat) |
 |---|---|---|---|
 | 25 | 42 | 88% (41 min on one H200) | 84% |
-| 25 | 43, 44 | running (jobs 1327905-06) | |
-| 75 | 42, 43, 44 | running (jobs 1327902-04) | 17% |
+| 25 | 43, 44 | running (job 1327911) | |
+| 75 | 42, 43, 44 | running (job 1327911; about 9 h each, estimated) | 17% |
 
-`ami_bridge.py` needed two fixes for ami_jepa at 8ed9308240a: `BaseHJEPA` became `HJEPA`
+The five evals run as one 5-GPU job (`scripts/eval_pusht_pack.sbatch`; critical allows 2
+running jobs per user). `ami_bridge.py` needed two fixes for ami_jepa at 8ed9308240a: `BaseHJEPA` became `HJEPA`
 (bd7271a5283), and the MPC loop now asks a sub-planner that picks its own horizons to say so
 (`decides_horizon`, `horizon_policy`).
 
