@@ -1,5 +1,7 @@
 """Cross-entropy method over action sequences. Level-agnostic."""
 
+import time
+
 import torch
 
 
@@ -53,6 +55,7 @@ class CEMSolver:
 
         # per iteration: the incumbent's (mean's) cost and the best sample's, each (B,)
         self.history = []
+        start = time.perf_counter()
 
         mean = base_mean.view(1, 1, -1).repeat(n_envs, horizon, 1)
         std = (self.var_scale * base_std).view(1, 1, -1).repeat(n_envs, horizon, 1)
@@ -83,4 +86,7 @@ class CEMSolver:
             mean = elites.mean(dim=1) * (1 - self.momentum_mean) + mean * self.momentum_mean
             std = elites.std(dim=1) * (1 - self.momentum_std) + std * self.momentum_std
 
+        if mean.is_cuda:
+            torch.cuda.synchronize(mean.device)
+        self.seconds = time.perf_counter() - start  # wall time of this solve
         return mean

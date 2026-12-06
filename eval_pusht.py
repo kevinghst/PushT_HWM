@@ -6,6 +6,8 @@
 
 RUN_DIR holds an ami_jepa run: outputs/run/{hydra.yaml, checkpoints/model_latest.pth}.
 Trailing key=value pairs override the planning config (e.g. level1.max_context=1).
+matmul_precision=high|medium runs fp32 matrix products in TF32 / bf16 (torch's
+set_float32_matmul_precision); the default, highest, is full fp32.
 Results: OUT_DIR/logs.json (the `final_eval/success_rate` line), OUT_DIR/hwm_config.yaml.
 
 Run with the ami_jepa conda env; AMI_JEPA_ROOT (default
@@ -79,6 +81,9 @@ def main():
 
     hwm_cfg = OmegaConf.merge(OmegaConf.load(args.config), OmegaConf.from_dotlist(args.overrides))
     hwm_cfg.seed = args.seed
+    import torch
+
+    torch.set_float32_matmul_precision(hwm_cfg.get("matmul_precision", "highest"))
     run, out, tasks = (p.expanduser().resolve() for p in (args.run, args.out, args.tasks))
     out.mkdir(parents=True, exist_ok=True)
     OmegaConf.save(hwm_cfg, out / "hwm_config.yaml")

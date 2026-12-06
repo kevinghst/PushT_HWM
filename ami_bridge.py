@@ -209,5 +209,8 @@ class HWMSubPlanner:
             if solver is None or not history or (name == "level2" and not self.planner.ran_level2):
                 continue
             first, last = history[0][0].mean().item(), history[-1][0].mean().item()
-            print(f"[hwm] call {call} {name}: cost of the CEM mean {first:.4f} -> {last:.4f}")
+            print(
+                f"[hwm] call {call} {name}: cost of the CEM mean {first:.4f} -> {last:.4f}"
+                f"  ({getattr(solver, 'seconds', float('nan')):.0f} s)"
+            )
         return best, np.full(best.shape[0], np.inf)
