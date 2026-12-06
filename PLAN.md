@@ -204,14 +204,36 @@ existing d = 75 file, and d = 25 converted the same way (ami_jepa's
 
 | distance | seed | success | paper (DINO-WM, flat) |
 |---|---|---|---|
-| 25 | 42 | 88% (41 min on one H200) | 84% |
-| 25 | 43, 44 | running (job 1327911) | |
-| 75 | 42, 43, 44 | running (job 1327911; about 9 h each, estimated) | 17% |
+| 25 | 42, 43, 44 | 88%, 88%, 90% (mean 88.7%; 41 min each on one H200) | 84% |
+| 75 | 42, 43, 44 | rerunning (job 1328181): the first try ran out of memory | 17% |
 
 The five evals run as one 5-GPU job (`scripts/eval_pusht_pack.sbatch`; critical allows 2
 running jobs per user). `ami_bridge.py` needed two fixes for ami_jepa at 8ed9308240a: `BaseHJEPA` became `HJEPA`
 (bd7271a5283), and the MPC loop now asks a sub-planner that picks its own horizons to say so
 (`decides_horizon`, `horizon_policy`).
+
+The first d = 75 runs ran out of memory: `row_chunk` chunked the forward passes but
+concatenated every full 16-step rollout (50 x 1000 rows, ~320 GB) before scoring. The bridge
+now keeps only the context and the steps the cost reads (`keep_last`), expanding contexts
+per chunk (costs match full rollouts to 1e-5), and d = 75 uses `row_chunk=1500`.
+
+### Phase 2: upper-level model (2026-12-06)
+
+`train_level2.py` / `level2_model.py` / `config_level2.yaml`, run dir `~/hwm_runs/level2_8gpu`,
+Slurm job 1328105 (8 H200, scaling / critical). Over the frozen level 1 (epoch 100), sharing
+its encoder: ami_jepa's ViTPredictor inside Linear in / out (10 layers, width 768, MLP 3072,
+12 heads: 73.2M), window 4; macro actions from the masked `SequenceEncoder` (4-d), embedded
+like level 1's actions; teacher-forced L1; AdamW 5e-4 constant; bf16; global batch 128.
+Data: segments of 25-70 raw steps, 5 waypoints (first, last, 3 distinct uniform interior),
+**one segment per episode per epoch** (17,372 episodes with >= 71 frames: 135 steps per
+epoch; decided 2026-12-06 over one per window start, which would be ~8.2k steps per epoch
+and ~2 weeks for 500 epochs); 500 epochs (paper). The 4096 macro-action queue is rebuilt at
+every save from 1024 seeded training segments with dropout off. Checkpoints every 10 epochs
+(`latest.pt`), numbered every 50.
+- 0.15 s/step (~850 samples/s): ~20 s per epoch, 500 epochs in about 3 h.
+- Phase-2 check (validation, 420 segments; first predicted waypoint from one real latent vs
+  copying the current latent): passes at every gap from epoch 10. Epoch 20: L1 0.258 vs 0.330
+  at gap 1, 0.317 vs 0.528 at gap 3, 0.405 vs 0.659 at gap 6.
 
 ## Gaps in the paper (Push-T)
 
