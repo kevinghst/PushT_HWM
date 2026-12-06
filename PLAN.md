@@ -187,6 +187,10 @@ a numbered checkpoint every epoch (242 MB each).
   the CPUs are idle: not data-bound, so more loader workers would not help.
 - 100 epochs: about 23.5 h. Epoch 2 ended 18:46 UTC; expected end about 2026-12-06 17:45 UTC.
 - Losses (L1): epoch 1 train 0.3147 / val 0.2348; epoch 2 train 0.1946 / val 0.2273.
+- Done 2026-12-06 15:15 UTC: 100 epochs in 20 h 58 min, no preemption or restart. All 100
+  numbered checkpoints kept (23 GB). Train / val L1 at epoch 10: 0.1638 / 0.2113, 50: 0.1503 /
+  0.2063, 100: 0.1478 / 0.2045; lowest val 0.2036 at epoch 77. Val (21 episodes) is flat
+  within about 0.002 after epoch 40.
 
 ## Gaps in the paper (Push-T)
 
