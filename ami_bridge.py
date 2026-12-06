@@ -8,14 +8,18 @@ loop, with this repo's HWM planner as the MPC loop's sub-planner.
 Needs ami_jepa's root on sys.path (eval_pusht.py puts it there).
 """
 
+import time
+
 import numpy as np
 import torch
 from omegaconf import OmegaConf
 
 from cem import CEMSolver
+from hwm_level2 import HWMLevel2
 from planner import HierarchicalPlanner
 
-from models.h_jepa import BaseHJEPA, as_input
+from ami_jepa.planning.core.horizons import FixedHorizon
+from models.h_jepa import HJEPA, as_input
 from models.modules import _unwrap
 from models.state import EMB, State
 from utils import move_to_device
@@ -30,16 +34,23 @@ class AmiHWM:
     into the predictor's conditioning and whose training-time queue gives the CEM prior.
 
     row_chunk: rollouts over B * S candidates run in chunks of this many rows (None: all
-    at once), to bound memory for large latents.
+    at once), to bound memory for large latents. bf16: run rollouts under bf16 autocast.
     """
 
-    def __init__(self, wm, use_level2, row_chunk=None, clip_quantiles=(0.02, 0.98)):
-        levels = list(wm.levels) if isinstance(wm, BaseHJEPA) else [wm]
-        if use_level2 and len(levels) < 2:
-            raise ValueError("level-2 planning needs a model with at least two levels")
+    def __init__(self, wm, use_level2, row_chunk=None, clip_quantiles=(0.02, 0.98), bf16=False,
+                 high=None):
+        levels = list(wm.levels) if isinstance(wm, HJEPA) else [wm]
         self.low = levels[0]
-        self.high = levels[1] if use_level2 else None
+        if not use_level2:
+            self.high = None
+        elif high is not None:
+            self.high = high  # a separately trained hwm_level2.HWMLevel2
+        elif len(levels) >= 2:
+            self.high = levels[1]
+        else:
+            raise ValueError("level-2 planning needs level2.checkpoint or a model with two levels")
         self.row_chunk = row_chunk
+        self.bf16 = bf16  # rollouts under bf16 autocast (costs are compared in fp32)
         self.clip_quantiles = tuple(clip_quantiles)
         self.device = next(self.low.parameters()).device
 
@@ -55,19 +66,23 @@ class AmiHWM:
 
     # ------------------------------------------------------------- rollouts
 
+    def _autocast(self):
+        return torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.bf16)
+
     def _rollout(self, level, z0: State, cond: State, act_encoded, max_context):
         rows = next(iter(cond.values())).shape[0]
         chunk = self.row_chunk or rows
-        outs = [
-            level.rollout(
-                z0.select_batch(slice(s, s + chunk)),
-                cond.select_batch(slice(s, s + chunk)),
-                obs_encoded=True,
-                act_encoded=act_encoded,
-                max_context=max_context,
-            )[EMB]
-            for s in range(0, rows, chunk)
-        ]
+        with self._autocast():
+            outs = [
+                level.rollout(
+                    z0.select_batch(slice(s, s + chunk)),
+                    cond.select_batch(slice(s, s + chunk)),
+                    obs_encoded=True,
+                    act_encoded=act_encoded,
+                    max_context=max_context,
+                )[EMB].float()
+                for s in range(0, rows, chunk)
+            ]
         return torch.cat(outs)
 
     def _expand(self, z: State, n_envs, n_samples) -> State:
@@ -93,6 +108,16 @@ class AmiHWM:
         """macro_actions (B, S, T, macro_dim) -> {view: (B, S, T + 1, ...)} in level 1's
         latent space (the identity upper encoder's)."""
         b, s, t, m = macro_actions.shape
+        if isinstance(self.high, HWMLevel2):
+            z0 = self._expand(z, b, s)[EMB]
+            u = macro_actions.reshape(b * s, t, m)
+            chunk = self.row_chunk or b * s
+            with self._autocast():
+                emb = torch.cat([
+                    self.high.rollout(z0[i : i + chunk], u[i : i + chunk], max_context).float()
+                    for i in range(0, b * s, chunk)
+                ])
+            return self._as_views(emb, b, s, z)
         z2 = self.high.encode_obs(as_input(z))
         embed = _unwrap(self.high.action_encoder).embed
         cond = State({EMB: embed(macro_actions.reshape(b * s, t, m)).squeeze(-2)})
@@ -108,6 +133,12 @@ class AmiHWM:
         return _unwrap(self.high.action_encoder).macro_dim
 
 
+def load_level2(path, device):
+    """A train_level2.py checkpoint -> HWMLevel2 in eval mode, with its macro queue."""
+    ck = torch.load(path, map_location=device, weights_only=False)
+    return HWMLevel2.from_checkpoint(ck["model"]).to(device).eval()
+
+
 class HWMSubPlanner:
     """planning/mpc.py's sub-planner running planner.HierarchicalPlanner.
 
@@ -115,7 +146,12 @@ class HWMSubPlanner:
     MPC loop passes its runtime objects (wm, action_dim, preprocessor, ...) and calls
     plan() once per planning call with that call's index as `step`; it executes the
     first `n_taken_actions` returned chunks, normalized (the evaluator denormalizes).
+
+    It decides its own horizons (level 1 fixed, level 2 from the config's schedule), so
+    the loop passes it no horizon; `horizon_policy` is there for the loop's reset().
     """
+
+    decides_horizon = True
 
     def __init__(self, hwm, wm, action_dim, preprocessor, **_):
         cfg = OmegaConf.create(OmegaConf.to_container(OmegaConf.create(hwm), resolve=True))
@@ -125,7 +161,12 @@ class HWMSubPlanner:
                 f"the model's are {action_dim}"
             )
         use_level2 = cfg.get("level2") is not None
-        self.model = AmiHWM(wm, use_level2, row_chunk=cfg.get("row_chunk"))
+        device = next(wm.parameters()).device
+        high = None
+        if use_level2 and cfg.level2.get("checkpoint"):
+            high = load_level2(cfg.level2.checkpoint, device)
+        self.model = AmiHWM(wm, use_level2, row_chunk=cfg.get("row_chunk"),
+                            bf16=bool(cfg.get("bf16")), high=high)
         self.preprocessor = preprocessor
         self.device = self.model.device
         level1 = CEMSolver(action_dim=action_dim, device=self.device, seed=cfg.seed, **cfg.level1.solver)
@@ -138,7 +179,8 @@ class HWMSubPlanner:
                 **cfg.level2.solver,
             )
         self.planner = HierarchicalPlanner(self.model, level1, level2, cfg)
-        self.horizon = cfg.level1.horizon  # read and set back by the MPC loop
+        self.horizon = cfg.level1.horizon
+        self.horizon_policy = FixedHorizon(cfg.level1.horizon)
         self.logging_prefix = "plan_0"
 
     @torch.inference_mode()
@@ -165,8 +207,11 @@ class HWMSubPlanner:
     def plan(self, obs_0, obs_g, actions=None, step=None):
         """-> (normalized level-1 action chunks (b, H1, action_dim), action_len)."""
         call = step or 0
+        t0 = time.time()
         obs = self._inputs(obs_0)
         best = self.planner.plan(obs, self._inputs(obs_g), call=call)
+        torch.cuda.synchronize()
+        print(f"[hwm] call {call}: planned {best.shape[0]} tasks in {time.time() - t0:.1f} s")
         self._check_prediction(obs, best, call)
         for name, solver in (("level2", self.planner.level2_solver), ("level1", self.planner.level1_solver)):
             history = getattr(solver, "history", None)

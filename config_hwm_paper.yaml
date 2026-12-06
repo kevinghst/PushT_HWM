@@ -12,7 +12,8 @@ receding_horizon: 3  # replan every 3 level-1 steps = 15 raw env steps
 cost:
   metric: l1           # l1 (the paper's) | l2
   proprio_weight: 1.0  # weight of the proprio view, when the latent has one
-row_chunk: null        # rollouts over n_envs * num_samples rows in chunks of this many (null: all)
+row_chunk: null        # candidates (n_envs * samples) rolled out and scored at once (null: all)
+bf16: false           # rollouts under bf16 autocast (faster; costs still compared in fp32)
 
 model:  # mock model only (main.py)
   latent_dim: 384
@@ -31,6 +32,7 @@ level1:
     momentum_std: 0.8
 
 level2:
+  checkpoint: null  # a train_level2.py checkpoint (level2_<epoch>.pt); null: the ami_jepa model's second level
   # Macro steps to plan, indexed by planning call. Shrinks so the plan always
   # ends at the episode deadline; a horizon of 1 skips level 2 entirely.
   horizon: [5, 4, 3, 2, 1, 1]

@@ -29,14 +29,13 @@ else:
 DEFAULT_TASKS = TASKS_DIR / "pusht_goal_offset_75_val.pkl"
 
 
-def build_cfg_dict(hwm_cfg, run, out, seed, tasks, n_evals):
+def build_cfg_dict(hwm_cfg, run, out, seed, tasks, n_evals, epoch="latest"):
     planner = {
         "_target_": "planning.mpc.MPCPlanner",
         "name": "hwm",
         "max_iter": None,
         "n_taken_actions": hwm_cfg.receding_horizon,
         "eval_budget": hwm_cfg.eval_budget,
-        "horizon_schedule": "fixed",
         "warm_start": False,
         "sub_planner": {
             "_target_": "ami_bridge.HWMSubPlanner",
@@ -48,7 +47,7 @@ def build_cfg_dict(hwm_cfg, run, out, seed, tasks, n_evals):
         "wandb_logging": False,
         "ckpt_base_path": str(run),
         "model_name": "run",
-        "model_epoch": "latest",
+        "model_epoch": epoch,
         "seed": seed,
         "n_evals": n_evals,
         "chunk_size": None,  # all tasks in one batch: CEM solves each task independently
@@ -74,6 +73,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--tasks", type=Path, default=DEFAULT_TASKS)
     parser.add_argument("--n_evals", type=int, default=50)
+    parser.add_argument("--epoch", default="latest", help="checkpoint: latest or an epoch number (model_<N>.pth)")
     parser.add_argument("overrides", nargs="*")
     args = parser.parse_args()
 
@@ -87,7 +87,7 @@ def main():
     os.chdir(out)  # ami_jepa's workspace writes logs.json and plan_targets.pkl to the cwd
     from plan import planning_main  # noqa: E402  (needs ami_jepa on sys.path)
 
-    logs = planning_main(build_cfg_dict(hwm_cfg, run, out, args.seed, tasks, args.n_evals))
+    logs = planning_main(build_cfg_dict(hwm_cfg, run, out, args.seed, tasks, args.n_evals, args.epoch))
     print(f"success rate: {logs['final_eval/success_rate']:.3f}  ({out})")
 
 

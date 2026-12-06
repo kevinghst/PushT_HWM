@@ -1,0 +1,30 @@
+# Flat (level-1 only) CEM, the paper's Table 9 setting for start-goal distance 25:
+# k = 5 (replan every 5 level-1 steps = 25 env steps), B = 10 level-1 steps = 50 env steps,
+# horizon 5, 300 samples, 30 elites, 30 iterations, no variance EMA.
+# Tasks: pusht_goal_offset_25_val.pkl (H-JEPA's generator, offset 25, seed 42).
+seed: 42
+device: cuda
+
+action_dim: 2      # raw Push-T action
+action_block: 5    # frameskip: one level-1 step = 5 raw actions -> 10-dim chunk
+eval_budget: 50    # raw env steps per episode (B = 10 level-1 steps)
+receding_horizon: 5
+
+cost:
+  metric: l1
+  proprio_weight: 1.0
+row_chunk: null
+bf16: false           # rollouts under bf16 autocast (faster; costs still compared in fp32)
+
+level1:
+  horizon: 5
+  shrink_to_budget: true  # h_t = min(h, B - t), the paper's flat rule (Appendix B)
+  cost_last_n: 1
+  max_context: null
+  solver:
+    num_samples: 300
+    topk: 30
+    n_steps: 30
+    var_scale: 1.0
+
+level2: null  # flat planning

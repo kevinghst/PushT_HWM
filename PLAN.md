@@ -166,6 +166,55 @@ bf16, global batch 256, L1 loss, DINO-WM learning rates, a checkpoint every epoc
   (`scripts/train_level1_1gpu.sbatch`), ami_jepa at a34c7507349.
 - H200 cluster: 8 GPUs (torchrun, global batch still 256), toward the paper's 100 epochs.
 
+### What the paper's appendix settles (read 2026-12-06)
+
+- Budgets (Tables 9-10) are in level-1 steps: B = 10 / 20 / 25 for d = 25 / 50 / 75, i.e.
+  50 / 100 / 125 env steps. 125 for d = 75 is confirmed.
+- Flat CEM (Table 9): d=25: k 5, h 5, 300 samples, 30 elites, 30 iters, EMA 0;
+  d=50: h 10, 1200 / 10 / 30, EMA 0.9; d=75: h 15, 1000 / 20 / 20, EMA 0. The flat horizon
+  shrinks: h_t = min(h, B - t) (`level1.shrink_to_budget`, on in the flat configs).
+- Hierarchical (Table 10): d=25: H 2, 900 / 10 / 20, EMA 0; low 300 / 10 / 30.
+  d=50: H 4, 1500 / 10 / 40, EMA 0.9; low 900 / 10 / 20, EMA 0.8. d=75: as above.
+  Upper horizon H_t = max(1, H - floor(t / h)): for d=75 exactly [5, 4, 3, 2, 1].
+- Upper level (A.3, Table 7): DINO-WM's predictor scaled to 10 layers, width 768, MLP 3072,
+  12 heads (~75M); context 5 waypoints; frozen DINOv2 shared; transformer action encoder
+  (CLS -> MLP head); 5 waypoints from 25-70-step segments; teacher-forced L1; 500 epochs at
+  batch 128; "all other hyperparameters follow DINO-WM". Low level: 100 epochs at batch 256.
+  Queue: last 4096 macro actions produced in training. Macro size on Push-T not stated (4).
+- The paper links code at github.com/kevinghst/HWM_PLDM (not read; may hold the Push-T gaps).
+
+### Phase 1 progress (2026-12-06)
+
+- Level 1 (1 L40S): val loss 0.236 (epoch 1) -> 0.213 (8) -> 0.2115 (9).
+- d=25 tasks: `$DATASET_DIR/hjepa/tasks/pusht_goal_offset_25_val.pkl`, made with H-JEPA's own
+  dump (`h_jepa/eval.py --config-name pusht_flat policy=random eval.goal_offset_steps=25
+  eval.dataset_name=pusht_expert_val seed=42`) and ami_jepa's converter. The same command with
+  offset 75 reproduces the existing d=75 file exactly. Success needs agent + block position
+  within 20 (4-d norm) and angle within pi/9: no task starts solved; doing nothing scores 0%.
+- Flat d=25 (Table 9 settings, budget 50) on the epoch-8 checkpoint: 8/10 on the first 10
+  tasks (paper 84%). 50-task runs on epochs 8 and 10, and flat d=75 at budget 125: pending.
+- Planning cost: patch latents make CEM expensive (one fp32 call over 10 d=25 tasks: 13 min).
+  `bf16: true` (rollouts under bf16 autocast) is 3.7x faster with the same plans and costs.
+  `row_chunk: 500` fits an L40S. The planner now scores candidates chunk by chunk.
+- ami_jepa at a34c7507349 renamed BaseHJEPA -> HJEPA and changed the MPC horizon interface;
+  `ami_bridge.py` follows it (the sub-planner sets `decides_horizon`).
+
+### Phase 2 code (2026-12-06)
+
+- `level2_dataloader.py`: one random segment per episode per epoch (no episode dropped), span
+  25-70 env steps (5-14 level-1 steps), interior waypoints distinct and uniform, chunks padded
+  to 11 with a mask, level-1 action normalization. 0.03 s per batch of 128 with 24 workers.
+- `hwm_level2.py`: the 72.3M upper level (input projection 394+10 -> 768, 10 blocks, 12 heads,
+  MLP 3072, frame-causal, window 4), macro encoder (SequenceEncoder -> 4-d -> 10-d embed),
+  4096 queue of every macro action produced in training, teacher-forced L1, rollout.
+- `train_level2.py` (+ `scripts/train_level2.sh`, `scripts/train_level2_1gpu.sbatch`): frozen
+  level 1 from an ami_jepa run, DDP, bf16, AdamW / Adam at 5e-4 (DINO-WM), global batch 128
+  (micro-batch 64 on an L40S), validation L1 per gap vs copying the current latent.
+  1.46 s/step on an L40S: 500 epochs (73k steps) about 30 h.
+- `ami_bridge.py` loads it with `level2.checkpoint`. The upper level must be paired with the
+  level-1 checkpoint it was trained on (level 1's proprio embedding is part of the latent).
+- Run: `~/hwm_runs/level2_1gpu_l1e10`, on level-1 epoch 10 (starts when epoch 10 lands).
+
 ## Gaps in the paper (Push-T)
 
 The paper doesn't state:

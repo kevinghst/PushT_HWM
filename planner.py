@@ -52,7 +52,8 @@ def goal_cost(preds, goal, cost_last_n, metric="l1", proprio_weight=1.0):
 
 class HierarchicalPlanner:
     """cfg keys: action_dim, action_block, receding_horizon, cost.{metric, proprio_weight},
-    level1.{horizon, cost_last_n, max_context}, level2.{horizon (list, one entry per
+    row_chunk (rollouts scored at once; null: all),
+    level1.{horizon, shrink_to_budget, cost_last_n, max_context}, level2.{horizon (list, one entry per
     planning call), cost_last_n, max_context} or level2: null for flat planning."""
 
     def __init__(self, model, level1_solver, level2_solver, cfg):
@@ -82,10 +83,35 @@ class HierarchicalPlanner:
             )
         return schedule[call]
 
+    def level1_horizon(self, call):
+        """Level-1 steps to plan on call `call`: level1.horizon, or with
+        level1.shrink_to_budget the paper's flat rule h_t = min(h, B - t) (Appendix B),
+        B the budget and t the elapsed time, both in level-1 steps."""
+        h = self.cfg.level1.horizon
+        if not self.cfg.level1.get("shrink_to_budget"):
+            return h
+        budget = -(-self.cfg.eval_budget // self.cfg.action_block)  # ceil
+        return max(1, min(h, budget - call * self.cfg.receding_horizon))
+
     def _cost(self, level_cfg):
         return lambda preds, goal: goal_cost(
             preds, goal, level_cfg.cost_last_n, self.metric, self.proprio_weight
         )
+
+    def _chunked(self, rollout, cost, goal):
+        """Candidates (B, S, ...) -> costs (B, S), rolled out and scored in chunks of
+        samples so that at most `row_chunk` (B * samples) rollouts are held at once
+        (patch latents of every candidate's whole rollout do not fit in memory)."""
+        row_chunk = self.cfg.get("row_chunk")
+
+        def cost_fn(u):
+            b, s = u.shape[:2]
+            step = s if not row_chunk else max(1, row_chunk // b)
+            return torch.cat(
+                [cost(rollout(u[:, i : i + step]), goal) for i in range(0, s, step)], dim=1
+            )
+
+        return cost_fn
 
     @torch.inference_mode()
     def plan(self, obs, goal, call):
@@ -104,8 +130,8 @@ class HierarchicalPlanner:
         else:
             l2, cost = self.cfg.level2, self._cost(self.cfg.level2)
             macro_actions = self.level2_solver.solve(
-                cost_fn=lambda u: cost(
-                    self.model.rollout_high(z, u, l2.get("max_context")), goal_views
+                cost_fn=self._chunked(
+                    lambda u: self.model.rollout_high(z, u, l2.get("max_context")), cost, goal_views
                 ),
                 n_envs=n_envs,
                 horizon=h2,
@@ -118,7 +144,9 @@ class HierarchicalPlanner:
 
         l1, cost = self.cfg.level1, self._cost(self.cfg.level1)
         return self.level1_solver.solve(
-            cost_fn=lambda a: cost(self.model.rollout_low(z, a, l1.get("max_context")), subgoal),
+            cost_fn=self._chunked(
+                lambda a: self.model.rollout_low(z, a, l1.get("max_context")), cost, subgoal
+            ),
             n_envs=n_envs,
-            horizon=l1.horizon,
+            horizon=self.level1_horizon(call),
         )
