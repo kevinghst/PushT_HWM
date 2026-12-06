@@ -214,7 +214,10 @@ bf16, global batch 256, L1 loss, DINO-WM learning rates, a checkpoint every epoc
   1.46 s/step on an L40S: 500 epochs (73k steps) about 30 h.
 - `ami_bridge.py` loads it with `level2.checkpoint`. The upper level must be paired with the
   level-1 checkpoint it was trained on (level 1's proprio embedding is part of the latent).
-- Run: `~/hwm_runs/level2_1gpu_l1e10`, on level-1 epoch 10 (starts when epoch 10 lands).
+- Run: `~/hwm_runs/level2_1gpu_l1e10` (Slurm 307708), on level-1 epoch 10 (val loss 0.2114),
+  195 s per epoch (about 28 h for 500). Check passed at epoch 5: validation L1 0.322 vs 0.444
+  for copying the current latent, and lower than copying at every gap (gap 1: 0.288 vs 0.346;
+  gap 4: 0.366 vs 0.561; gap 8: 0.447 vs 0.695).
 
 ## Gaps in the paper (Push-T)
 
