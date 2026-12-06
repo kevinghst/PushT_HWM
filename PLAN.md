@@ -193,7 +193,7 @@ bf16, global batch 256, L1 loss, DINO-WM learning rates, a checkpoint every epoc
   within 20 (4-d norm) and angle within pi/9: no task starts solved; doing nothing scores 0%.
 - Flat d=25 (Table 9 settings, budget 50) on the epoch-8 checkpoint: 8/10 on the first 10
   tasks (paper 84%). **50 tasks: 80%** (40 solved in the first call, none in the second;
-  18 min on one L40S in bf16). Epoch 10: **82%** (38 in the first call, 1 more in the second).
+  18 min on one L40S in bf16). Epoch 10: **82%** (38 in the first call, 3 more in the second).
   Flat d=75 at budget 125: pending.
 - Planning cost: patch latents make CEM expensive (one fp32 call over 10 d=25 tasks: 13 min).
   `bf16: true` (rollouts under bf16 autocast) is 3.7x faster with the same plans and costs.
