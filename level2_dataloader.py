@@ -1,255 +1,134 @@
 """
-Self-contained dataset for the HWM high-level (level-2) world model on Push-T.
+Training data for the HWM upper-level (level-2) world model on Push-T.
 
-Implements the training data scheme from the HWM paper (Section 2.5 + Appendix B.3):
-  "Hierarchical Planning with Latent World Models", Zhang et al., 2026.
+The paper's scheme ("Hierarchical Planning with Latent World Models", appendix A.3): a
+trajectory segment of 25-70 raw steps (5-14 level-1 steps at frameskip 5, span uniform),
+N = 5 waypoints on it (first and last frame, N - 2 distinct interior ones placed uniformly
+and sorted), and the N - 1 primitive-action chunks between consecutive waypoints.
 
-Each sample contains:
-  - N randomly-placed waypoint observations within a trajectory segment
-  - N-1 primitive-action chunks (zero-padded to fixed length) between consecutive waypoints,
-    normalized with the level-1 model's action statistics, and their padding mask
+Each item:
+  pixels      : (N, H, W, C) uint8        the waypoint frames, raw: the trainer runs them
+                                           through the level-1 model's plan-time
+                                           Preprocessor.transform_obs, so level 2 sees
+                                           exactly what planning feeds the encoder
+  proprio     : (N, proprio_dim) float32   raw (the same Preprocessor normalizes it)
+  action      : (N-1, pad_len, frameskip * action_dim) float32
+                normalized with level 1's action statistics (so a macro action pools the
+                action space level-1 planning searches), zero-padded, each level-1 step's
+                `frameskip` raw actions flattened in level 1's (f d) order
+  action_mask : (N-1, pad_len) bool        True = padding (SequenceEncoder's convention)
+  gap         : (N-1,) int64               level-1 steps between consecutive waypoints
 
-Paper setup: segment lengths drawn from 25–70 raw timesteps (= 5–14 level-1 steps
-with frameskip=5), N=5 waypoints, giving 4 high-level transitions per sample.
+What an epoch is (`samples`):
+  "per_episode" -- one item per long-enough episode (>= span_high * frameskip + 1 frames),
+                   its segment drawn afresh on every visit: an epoch visits each episode
+                   once (the reading of the paper's "500 epochs" chosen 2026-12-06)
+  "per_window"  -- one item per (episode, start) where a full-span window fits, the
+                   convention of level 1's epochs (DINO-WM's slicer); the segment is drawn
+                   inside that window
+`samples_per_episode` repeats each episode (validation draws several segments per
+episode); `seed` makes item i's draw a fixed function of (seed, i) (validation), None
+draws from the worker's torch RNG (training).
 """
 
 from pathlib import Path
-from typing import Callable
 
 import h5py
-import hdf5plugin  # noqa: F401  -- registers HDF5 compression codecs
+import hdf5plugin  # noqa: F401  -- registers the HDF5 compression codecs of the pixels
 import numpy as np
 import torch
 
 
-# ---------------------------------------------------------------------------
-# Config -- matches HWM Push-T setup (paper B.3 + pusht_l2.yaml)
-# ---------------------------------------------------------------------------
-CONFIG = {
-    # Path to the Push-T HDF5 dataset file
-    "h5_path": "/scratch/wz1232/stable-worldmodel/dataset/pusht_expert_train.h5",
-
-    # Raw frames per level-1 step (DINO-WM stride = 5)
-    "frameskip": 5,
-
-    # N = number of waypoints per training sample (paper B.3: N=5)
-    "num_waypoints": 5,
-
-    # Min/max span between the first and last waypoint, in level-1 steps.
-    # 5 steps × frameskip=5 = 25 raw frames (min).
-    # 15 steps × frameskip=5 = 75 raw frames (max).
-    # Paper says "25 to 70 timesteps"; yaml comments: 25/5=5, 75/5=15.
-    "sample_range_low": 5,
-    "sample_range_high": 15,
-
-    "keys_to_load": ["pixels", "action", "proprio", "state"],
-    "keys_to_cache": ["action", "proprio", "state"],
-
-    # Raw actions are normalized as (a - mean) / std with the statistics the level-1
-    # model was trained with (ami_jepa's dataset `action_mean` / `action_std`), so a
-    # macro action pools the same action space level-1 planning searches.
-    "action_mean": None,
-    "action_std": None,
-}
-
-
-# ---------------------------------------------------------------------------
-# Dataset
-# ---------------------------------------------------------------------------
-class HWMPushTDataset:
-    """
-    High-level world model dataset for Push-T.
-
-    Returns one dict per sample:
-      pixels  : (N,   C, H, W)             waypoint observations
-      action  : (N-1, pad_len, fs*act_dim) action chunks between waypoints,
-                                            normalized, zero-padded and flattened
-                                            over (frameskip, action_dim)
-      action_mask : (N-1, pad_len) bool     True = padding (SequenceEncoder's
-                                            action_masks convention)
-      proprio : (N,   proprio_dim)
-      state   : (N,   state_dim)
-
-    With default config (N=5, span_high=15, frameskip=5, action_dim=2):
-      pad_len = span_high - N + 2 = 12
-      action shape: (4, 12, 10)
-    """
-
+class HWMPushTDataset(torch.utils.data.Dataset):
     def __init__(
         self,
         h5_path: str | Path,
+        action_mean,
+        action_std,
         frameskip: int = 5,
         num_waypoints: int = 5,
-        sample_range_low: int = 5,
-        sample_range_high: int = 15,
-        keys_to_load: list[str] | None = None,
-        keys_to_cache: list[str] | None = None,
-        transform: Callable[[dict], dict] | None = None,
-        action_mean=None,
-        action_std=None,
+        span_low: int = 5,
+        span_high: int = 14,
+        samples: str = "per_episode",
+        samples_per_episode: int = 1,
+        seed: int | None = None,
+        load_pixels: bool = True,
     ) -> None:
-        self.h5_path = Path(h5_path)
-        self.frameskip = frameskip
+        if samples not in ("per_episode", "per_window"):
+            raise ValueError(f"samples must be per_episode | per_window, got {samples!r}")
+        if span_low < num_waypoints - 1:
+            raise ValueError(f"span_low {span_low} < {num_waypoints - 1}: waypoints must be distinct")
+        self.h5_path = str(h5_path)
+        self.fs = frameskip
         self.N = num_waypoints
-        self.span_low = sample_range_low
-        self.span_high = sample_range_high
-        self.transform = transform
-        if (action_mean is None) != (action_std is None):
-            raise ValueError("give both action_mean and action_std, or neither")
-        self.action_mean = None if action_mean is None else torch.as_tensor(action_mean, dtype=torch.float32)
-        self.action_std = None if action_std is None else torch.as_tensor(action_std, dtype=torch.float32)
-
-        # Maximum single-chunk length:
-        # worst case is span_high with N-2 interior gaps each of size 1,
-        # leaving the largest gap = span_high - (N-2).
-        self.pad_len = sample_range_high - num_waypoints + 2
-
-        self._cache: dict[str, np.ndarray] = {}
-        self.h5_file: h5py.File | None = None
+        self.span_low, self.span_high = span_low, span_high
+        self.seed = seed
+        self.load_pixels = load_pixels
+        self.action_mean = torch.as_tensor(action_mean, dtype=torch.float32)
+        self.action_std = torch.as_tensor(action_std, dtype=torch.float32)
+        # the longest chunk: span_high with every other gap 1
+        self.pad_len = span_high - (num_waypoints - 2)
+        # raw frames a full-span segment covers, both ends included
+        self.window = span_high * frameskip + 1
 
         with h5py.File(self.h5_path, "r") as f:
-            self.lengths: np.ndarray = f["ep_len"][:]
-            self.offsets: np.ndarray = f["ep_offset"][:]
-            self._keys: list[str] = keys_to_load or [
-                k for k in f.keys() if k not in ("ep_len", "ep_offset")
+            self.lengths = f["ep_len"][:].astype(np.int64)
+            self.offsets = f["ep_offset"][:].astype(np.int64)
+            # small columns live in RAM; pixels are read per item from the file
+            self.actions = f["action"][:]
+            self.proprio = f["proprio"][:]
+        self.episodes = np.flatnonzero(self.lengths >= self.window)
+        if samples == "per_episode":
+            self.items = [(int(ep), -1) for ep in self.episodes for _ in range(samples_per_episode)]
+        else:
+            self.items = [
+                (int(ep), s) for ep in self.episodes for s in range(self.lengths[ep] - self.window + 1)
             ]
-            for key in keys_to_cache or []:
-                if key in f:
-                    self._cache[key] = f[key][:]
-
-        # Raw-frame window loaded per clip: enough room to place any span in
-        # [span_low, span_high] starting at any position within the window.
-        self._window = (sample_range_high + 1) * frameskip
-
-        self.clip_indices = [
-            (ep, start)
-            for ep, length in enumerate(self.lengths)
-            if length >= self._window
-            for start in range(length - self._window + 1)
-        ]
+        self._h5 = None
 
     def __len__(self) -> int:
-        return len(self.clip_indices)
+        return len(self.items)
 
-    def _open(self) -> None:
-        if self.h5_file is None:
-            self.h5_file = h5py.File(
-                self.h5_path, "r", swmr=True, rdcc_nbytes=256 * 1024 * 1024
-            )
+    def _pixels(self):
+        if self._h5 is None:  # opened lazily, once per worker
+            self._h5 = h5py.File(self.h5_path, "r", rdcc_nbytes=256 * 1024 * 1024)
+        return self._h5["pixels"]
 
-    def _sample_waypoints(self, n_l1: int) -> torch.Tensor:
-        """
-        Sample N sorted waypoint indices from [0, n_l1).
+    def _randint(self, low, high, gen):
+        """Uniform integer in [low, high]."""
+        return int(torch.randint(low, high + 1, (1,), generator=gen).item())
 
-        Span (first-to-last distance) is drawn uniformly from
-        [span_low, span_high]; N-2 interior points are placed
-        uniformly within the span.
-
-        Returns: LongTensor of shape (N,).
-        """
-        min_span = max(self.span_low, self.N - 1)
-        max_span = min(self.span_high, n_l1 - 1)
-        span = torch.randint(min_span, max_span + 1, (1,)).item()
-        first = torch.randint(0, n_l1 - span, (1,)).item()
-        last = first + span
-
-        if self.N == 2:
-            return torch.tensor([first, last], dtype=torch.long)
-
-        interior = (torch.randperm(span - 1)[: self.N - 2] + first + 1).sort().values
-        return torch.cat([
-            torch.tensor([first], dtype=torch.long),
-            interior,
-            torch.tensor([last], dtype=torch.long),
-        ])
-
-    def _pad_chunk(self, chunk: torch.Tensor) -> torch.Tensor:
-        """Zero-pad (chunk_len, frameskip, action_dim) → (pad_len, frameskip, action_dim)."""
-        gap = self.pad_len - chunk.shape[0]
-        if gap == 0:
-            return chunk
-        pad = torch.zeros((gap, *chunk.shape[1:]), dtype=chunk.dtype)
-        return torch.cat([chunk, pad], dim=0)
+    def sample_waypoints(self, gen=None) -> torch.Tensor:
+        """(N,) sorted level-1 offsets from the segment start: 0, N - 2 distinct interior
+        ones, span; span uniform in [span_low, span_high]."""
+        span = self._randint(self.span_low, self.span_high, gen)
+        interior = (torch.randperm(span - 1, generator=gen)[: self.N - 2] + 1).sort().values
+        return torch.cat([torch.tensor([0]), interior, torch.tensor([span])])
 
     def __getitem__(self, idx: int) -> dict:
-        ep_idx, start = self.clip_indices[idx]
-        self._open()
+        ep, start = self.items[idx]
+        gen = None if self.seed is None else torch.Generator().manual_seed(self.seed * 1_000_003 + idx)
+        wp = self.sample_waypoints(gen)
+        span = int(wp[-1])
+        length = int(self.lengths[ep])
+        if start < 0:  # per_episode: the segment anywhere in the episode
+            start = self._randint(0, length - 1 - span * self.fs, gen)
+        else:  # per_window: anywhere in the window
+            start += self._randint(0, (self.span_high - span) * self.fs, gen)
+        g0 = int(self.offsets[ep]) + start
+        frames = g0 + wp.numpy() * self.fs  # absolute rows of the waypoint frames
 
-        g_start = self.offsets[ep_idx] + start
-        g_end = g_start + self._window
-        n_l1 = self._window // self.frameskip
+        out = {"proprio": torch.from_numpy(self.proprio[frames]).float()}
+        if self.load_pixels:
+            out["pixels"] = torch.from_numpy(self._pixels()[frames])  # (N, H, W, C) uint8
 
-        # Load raw actions: (window, action_dim) → (n_l1, frameskip, action_dim)
-        src_a = self._cache["action"] if "action" in self._cache else self.h5_file["action"]
-        action = torch.from_numpy(src_a[g_start:g_end]).float()
-        if self.action_mean is not None:
-            action = (action - self.action_mean) / self.action_std
-        action_l1 = action.reshape(n_l1, self.frameskip, -1)
-
-        # Load observations subsampled to level-1 resolution
-        obs_l1: dict[str, torch.Tensor] = {}
-        for key in self._keys:
-            if key == "action":
-                continue
-            src = self._cache if key in self._cache else self.h5_file
-            data = torch.from_numpy(src[key][g_start:g_end:self.frameskip])
-            if data.ndim == 4 and data.shape[-1] in (1, 3):  # HWC → CHW
-                data = data.permute(0, 3, 1, 2)
-            obs_l1[key] = data
-
-        if self.transform:
-            obs_l1 = self.transform(obs_l1)
-
-        # Sample N random waypoints and build output
-        waypoints = self._sample_waypoints(n_l1)
-
-        out: dict[str, torch.Tensor] = {}
-        for key, obs in obs_l1.items():
-            out[key] = obs[waypoints]  # (N, ...)
-
-        # Action chunks between consecutive waypoints.
-        # Shape per chunk before pad: (gap, frameskip, action_dim).
-        # After padding and stacking: (N-1, pad_len, frameskip, action_dim).
-        # Flatten last two dims to (N-1, pad_len, frameskip * action_dim).
-        chunks = torch.stack([
-            self._pad_chunk(action_l1[waypoints[i] : waypoints[i + 1]])
-            for i in range(self.N - 1)
-        ])
-        out["action"] = chunks.flatten(start_dim=2)  # (N-1, pad_len, fs*act_dim)
-        gaps = waypoints[1:] - waypoints[:-1]  # (N-1,) chunk lengths in level-1 steps
-        out["action_mask"] = torch.arange(self.pad_len)[None] >= gaps[:, None]
-
+        act = torch.from_numpy(self.actions[g0 : g0 + span * self.fs]).float()
+        act = ((act - self.action_mean) / self.action_std).reshape(span, self.fs * act.shape[-1])
+        chunks = torch.zeros(self.N - 1, self.pad_len, act.shape[-1])
+        gap = wp[1:] - wp[:-1]
+        for i in range(self.N - 1):
+            chunks[i, : gap[i]] = act[wp[i] : wp[i + 1]]
+        out["action"] = chunks
+        out["action_mask"] = torch.arange(self.pad_len)[None] >= gap[:, None]
+        out["gap"] = gap
         return out
-
-
-# ---------------------------------------------------------------------------
-# Smoke test
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    dataset = HWMPushTDataset(
-        h5_path=CONFIG["h5_path"],
-        frameskip=CONFIG["frameskip"],
-        num_waypoints=CONFIG["num_waypoints"],
-        sample_range_low=CONFIG["sample_range_low"],
-        sample_range_high=CONFIG["sample_range_high"],
-        keys_to_load=CONFIG["keys_to_load"],
-        keys_to_cache=CONFIG["keys_to_cache"],
-        action_mean=CONFIG["action_mean"],
-        action_std=CONFIG["action_std"],
-    )
-
-    print(f"Dataset length: {len(dataset)}")
-    print(f"  pad_len = {dataset.pad_len}  (max action-chunk length in level-1 steps)")
-    print(f"  window  = {dataset._window} raw frames per clip")
-
-    item = dataset[0]
-    print("\nSample [0] shapes:")
-    for key, val in item.items():
-        print(f"  {key}: {tuple(val.shape)}")
-
-    print("\nIterating first 5 items...")
-    for i in range(min(5, len(dataset))):
-        sample = dataset[i]
-        for key, val in sample.items():
-            assert isinstance(val, torch.Tensor), f"{key} is not a tensor"
-    print("OK")

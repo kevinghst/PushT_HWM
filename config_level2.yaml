@@ -1,0 +1,51 @@
+# HWM upper-level (level-2) world model on Push-T (train_level2.py). Paper appendix A.3 /
+# Table 7 where it says; DINO-WM's Push-T settings (as level 1) for what it leaves out.
+level1_run: ${oc.env:HOME}/hwm_runs/level1_8gpu  # the frozen level 1 (its encoder is shared)
+level1_epoch: 100
+
+data:
+  train: ${oc.env:DATASET_DIR}/hjepa/pusht_noise_train.h5
+  val: ${oc.env:DATASET_DIR}/hjepa/pusht_noise_val.h5
+  frameskip: 5
+  num_waypoints: 5      # paper: N = 5
+  span_low: 5           # level-1 steps: 25 raw steps (paper: segments of 25-70 steps)
+  span_high: 14         # 70 raw steps
+  samples: per_episode  # an epoch visits each episode once (decided 2026-12-06)
+  val_samples_per_episode: 20  # fixed segments per validation episode
+  num_workers: 12       # per rank
+
+model:
+  # paper: 25M -> 75M, 6 -> 10 layers, width 384 -> 768, MLP 2048 -> 3072, heads 16 -> 12
+  hidden_dim: 768       # the transformer's latent band (Linear in / out of level 1's 394)
+  depth: 10
+  heads: 12
+  dim_head: 64
+  mlp_dim: 3072
+  dropout: 0.1          # as level 1's predictor
+  emb_dropout: 0.0
+  window_size: 4        # paper: context T = 5 frames with the initial one: 4 predictions
+  action_emb_dim: 10    # as level 1's action embedding
+  macro:                # transformer action encoder, CLS -> MLP head -> macro action
+    macro_dim: 4        # PLAN.md decision (Franka's 4; Push-T's not stated)
+    max_chunk: 15
+    d_model: 64
+    nhead: 2
+    num_layers: 1
+    ff_mult: 2
+    dropout: 0.1
+    queue_size: 4096    # paper: N = 4096 macro actions saved with the weights
+
+train:
+  epochs: 500           # paper Table 7
+  batch_size: 128       # global; paper Table 7
+  max_steps: null       # stop early (smoke tests)
+  predictor_lr: 5.0e-4  # DINO-WM's, constant (as level 1)
+  action_encoder_lr: 5.0e-4
+  weight_decay: 0.01    # AdamW default, as DINO-WM's predictor / action encoder
+  mixed_precision: bf16
+  seed: 0
+  log_every: 50         # steps
+  eval_every: 10        # epochs (and at the end)
+  latest_every: 10      # epochs: checkpoints/latest.pt, the resume point
+  save_every: 50        # epochs: numbered copies checkpoints/epoch_<E>.pt (and the last)
+  queue_samples: 1024   # segments (x N-1 macro actions) refilling the queue at every save
