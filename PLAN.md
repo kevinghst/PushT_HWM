@@ -242,6 +242,12 @@ every save from 1024 seeded training segments with dropout off. Checkpoints ever
   tasks on 1 H200, fp32): planning call 0 (level 2 at horizon 5 plus level 1) took 79 min. The
   job hit its 2 h limit during call 1. The other calls are cheaper (level-2 horizons 4, 3, 2,
   then none), so a full 5-call episode batch is roughly 4-6.5 h per 10 tasks.
+- Same test with TF32 matmuls (`matmul_precision=high`, job 1329192): call 0 took 44.7 min
+  (level 2: 2082 s, level 1: 599 s), 1.8x faster than fp32. CEM costs match fp32 closely
+  (level 2 0.948 -> 0.363 vs 0.362; level 1 0.520 -> 0.170 vs 0.173). Estimated full episode:
+  ~2.2-2.5 h per 10 tasks, ~11-12 h per seed of 50 tasks on one H200. The GPU sits at 100% /
+  ~690 W; what TF32 doesn't speed up is likely fp32 attention and elementwise ops, which bf16
+  autocast would.
 
 ## Gaps in the paper (Push-T)
 
