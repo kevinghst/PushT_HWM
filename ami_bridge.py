@@ -179,6 +179,9 @@ class HWMSubPlanner:
                 **cfg.level2.solver,
             )
         self.planner = HierarchicalPlanner(self.model, level1, level2, cfg)
+        self.oracle = None
+        if cfg.get("oracle"):
+            self._load_oracle(cfg.oracle)
         self.horizon = cfg.level1.horizon
         self.horizon_policy = FixedHorizon(cfg.level1.horizon)
         self.logging_prefix = "plan_0"
@@ -201,6 +204,32 @@ class HWMSubPlanner:
         preds = self.model.rollout_low(z, best[:, None, :n])
         self._expected = (now, {k: v[:, 0, -1:] for k, v in preds.items()})
 
+    @torch.inference_mode()
+    def _load_oracle(self, ocfg):
+        """Diagnostic: subgoals from the tasks' expert segments instead of level 2. Call c
+        aims at the segment's frame min(stride * (c + 1), last); the last call at the goal.
+        ocfg: {trajs: H-JEPA dump (.pt) of the tasks, stride: env steps per call}."""
+        data = torch.load(ocfg.trajs, map_location="cpu", weights_only=False)["data"]
+        self.oracle_stride = int(ocfg.get("stride", 15))
+        frames = torch.stack([ep["pixels"] for ep in data])  # (n, T, C, H, W) uint8
+        proprio = torch.stack([ep["proprio"] for ep in data])  # (n, T, 4)
+        self.oracle_goals = frames[:, -1].permute(0, 2, 3, 1).numpy()  # task lookup
+        T = frames.shape[1]
+        self.oracle_steps = sorted({min(self.oracle_stride * (c + 1), T - 1) for c in range(T)})
+        self.oracle = {}
+        for t in self.oracle_steps:
+            obs = {"visual": frames[:, t].permute(0, 2, 3, 1).numpy()[:, None],
+                   "proprio": proprio[:, t].numpy()[:, None]}
+            self.oracle[t] = self.model.views(self.model.encode(self._inputs(obs)))
+        self.oracle_T = T
+
+    def _oracle_subgoal(self, obs_g, call):
+        goals = np.asarray(obs_g["visual"])[:, 0]
+        idx = [int(np.flatnonzero((self.oracle_goals == g).all(axis=(1, 2, 3)))[0]) for g in goals]
+        t = min(self.oracle_stride * (call + 1), self.oracle_T - 1)
+        print(f"[hwm] call {call}: oracle subgoal at env step {t} of the expert segment")
+        return {k: v[idx] for k, v in self.oracle[t].items()}
+
     def _inputs(self, obs):
         return State(move_to_device(self.preprocessor.transform_obs(obs), self.device))
 
@@ -209,7 +238,8 @@ class HWMSubPlanner:
         call = step or 0
         t0 = time.time()
         obs = self._inputs(obs_0)
-        best = self.planner.plan(obs, self._inputs(obs_g), call=call)
+        sub = self._oracle_subgoal(obs_g, call) if self.oracle is not None else None
+        best = self.planner.plan(obs, self._inputs(obs_g), call=call, subgoal=sub)
         torch.cuda.synchronize()
         print(f"[hwm] call {call}: planned {best.shape[0]} tasks in {time.time() - t0:.1f} s")
         self._check_prediction(obs, best, call)

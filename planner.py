@@ -114,16 +114,20 @@ class HierarchicalPlanner:
         return cost_fn
 
     @torch.inference_mode()
-    def plan(self, obs, goal, call):
+    def plan(self, obs, goal, call, subgoal=None):
         """obs/goal: model inputs of one step. Returns level-1 action chunks
-        (B, H1, action_block * action_dim) in the model's (normalized) action space."""
+        (B, H1, action_block * action_dim) in the model's (normalized) action space.
+        subgoal: {view: (B, 1, ...)} given from outside (a diagnostic oracle): level 2
+        is not run and level 1 aims at it."""
         z = self.model.encode(obs)
         goal_views = self.model.views(self.model.encode(goal))
         n_envs = next(iter(goal_views.values())).shape[0]
 
         h2 = self.level2_horizon(call)
-        self.ran_level2 = not (h2 is None or h2 <= 1)
-        if not self.ran_level2:
+        self.ran_level2 = subgoal is None and not (h2 is None or h2 <= 1)
+        if subgoal is not None:
+            pass
+        elif not self.ran_level2:
             # Flat planning, or the goal is within one macro step: a subgoal would add
             # nothing, so level 1 chases the true goal directly.
             subgoal = goal_views
@@ -137,10 +141,12 @@ class HierarchicalPlanner:
                 horizon=h2,
                 prior=self.model.macro_action_prior(),
             )
-            # num_subgoals = 1: only the first predicted waypoint is handed down.
-            # Everything after it is thrown away and re-planned at the next call.
+            # One predicted waypoint is handed down: the first (the paper's), or with
+            # level2.subgoal_index = k the k-th, capped at the plan's last. Everything
+            # else is thrown away and re-planned at the next call.
             preds = self.model.rollout_high(z, macro_actions.unsqueeze(1), l2.get("max_context"))
-            subgoal = {k: v[:, 0, 1:2] for k, v in preds.items()}
+            k = min(int(l2.get("subgoal_index") or 1), h2)
+            subgoal = {name: v[:, 0, k : k + 1] for name, v in preds.items()}
 
         l1, cost = self.cfg.level1, self._cost(self.cfg.level1)
         return self.level1_solver.solve(

@@ -36,6 +36,7 @@ level2:
   checkpoint: null  # a train_level2.py checkpoint (level2_<epoch>.pt); null: the ami_jepa model's second level
   # Macro steps to plan, indexed by planning call. Shrinks so the plan always
   # ends at the episode deadline; a horizon of 1 skips level 2 entirely.
+  subgoal_index: 1  # predicted waypoint handed to level 1 (1: the first, the paper's)
   horizon: [5, 4, 3, 2, 1]
   cost_last_n: 1
   max_context: null
