@@ -248,6 +248,9 @@ every save from 1024 seeded training segments with dropout off. Checkpoints ever
   ~2.2-2.5 h per 10 tasks, ~11-12 h per seed of 50 tasks on one H200. The GPU sits at 100% /
   ~690 W; what TF32 doesn't speed up is likely fp32 attention and elementwise ops, which bf16
   autocast would.
+  Measured over the run (2 h limit hit during call 4): calls 0-3 took 44.7 / 34.0 / 23.3 /
+  16.1 min (level 2: 2082 / 1440 / 801 / 369 s; level 1: 599 s each). With call 4 (level 1
+  only) about 10 min, a full episode is ~2.15 h per 10 tasks, ~10.7 h per seed of 50 tasks.
 
 ## Gaps in the paper (Push-T)
 
