@@ -220,6 +220,46 @@ bf16, global batch 256, L1 loss, DINO-WM learning rates, a checkpoint every epoc
   for copying the current latent, and lower than copying at every gap (gap 1: 0.288 vs 0.346;
   gap 4: 0.366 vs 0.561; gap 8: 0.447 vs 0.695).
 
+### Phase 3: first hierarchical results and diagnosis (2026-12-07)
+
+Distance 75, budget 125, 50 tasks, level-1 epoch 10:
+
+| planner | success |
+|---|---|
+| flat (Table 9), level-1 epoch 8 / 10 | 14% / 12% (paper 17%) |
+| hierarchical (Table 10), level-2 epoch 25 | 16% (paper 61%) |
+
+Per call, both levels reach low costs in the model (level 2 to the goal 0.44-0.49, level 1 to
+its subgoal 0.22), but the real distance to the goal shrinks more slowly than with flat
+planning (level 1's starting cost before the last call: 1.32 hierarchical vs 1.06 flat).
+
+`diag_subgoals.py` (10 tasks, level-2 epoch 25, first call): waypoints are well paced on
+average (nearest expert frame at env steps 22 / 26 / 45 / 56 / 74 for waypoints 1-5; ideal
+15k), but individual plans jump around (task 0: 50, 65, 0, 5, 74), and every waypoint sits
+about 0.62 from the nearest expert frame (frames 5 env steps apart are 0.77 apart): blurry or
+off-path intermediate states. The 25-70 span read as env steps fits H = 5 at d = 75 (a macro
+step averages ~15 env steps).
+
+`diag_level2_rollout.py` (210 val segments, true macro actions, 4-step rollout from the first
+waypoint; copying the start: 0.445 / 0.582 / 0.646 / 0.672):
+
+| level-2 epoch | teacher-forced | k=1 | k=2 | k=3 | k=4 |
+|---|---|---|---|---|---|
+| 25 | 0.301 | 0.306 | 0.372 | 0.404 | 0.430 |
+| 50 | 0.304 | 0.308 | 0.365 | 0.398 | 0.429 |
+| 100 | 0.314 | 0.317 | 0.385 | 0.419 | 0.447 |
+| 200 | 0.320 | 0.322 | 0.393 | 0.428 | 0.458 |
+| 300 | 0.322 | 0.326 | 0.395 | 0.428 | 0.456 |
+
+Training error keeps falling (0.116 at epoch 379) while these rise slowly: mild overfitting;
+epochs 25-50 predict best.
+
+Runs submitted (all distance 75, budget 125, level-1 epoch 10, 50 tasks):
+- oracle subgoals: level 1 aims at the expert frame 15 env steps further on per call
+  (`oracle.trajs`, `oracle.stride=15`): separates subgoal following from subgoal quality
+- level-2 epoch 50: as is; `level1.cost_last_n=1`; `level2.subgoal_index=2`
+- level-2 epochs 100, 250, 500 as is (500 when training ends)
+
 ## Gaps in the paper (Push-T)
 
 The paper doesn't state:
