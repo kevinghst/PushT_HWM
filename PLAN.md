@@ -269,7 +269,13 @@ Results (2026-12-08):
 | level-2 epoch 100, as is | 26% |
 | level-2 epoch 50, `level1.cost_last_n=1` | 28% |
 | level-2 epoch 50, `level2.subgoal_index=2` | 28% |
-| level-2 epochs 50 / 250 / 500, as is | running |
+| level-2 epoch 50, as is | 20% |
+| level-2 epoch 250, as is | 24% |
+| level-2 epoch 500, as is | running |
+
+Across checkpoints 25-250 and the two tweaks, 16-28%: no clear winner at one seed.
+Submitted: level-2 epoch 50 as is and with `cost_last_n=1`, planner seeds 43 and 44 (noise
+estimate); level-2 epoch 50 with 40 upper-level CEM iterations; with `level2.max_context=1`.
 
 With good subgoals the lower level solves 84% (paper's hierarchical: 61%): subgoal following
 works, and the upper level's subgoals are the bottleneck. 50 tasks give a standard error of
