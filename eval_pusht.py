@@ -75,7 +75,7 @@ def main():
     parser.add_argument("--n_evals", type=int, default=50)
     parser.add_argument("--epoch", default="latest", help="checkpoint: latest or an epoch number (model_<N>.pth)")
     parser.add_argument("overrides", nargs="*")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
 
     hwm_cfg = OmegaConf.merge(OmegaConf.load(args.config), OmegaConf.from_dotlist(args.overrides))
     hwm_cfg.seed = args.seed
