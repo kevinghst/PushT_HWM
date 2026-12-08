@@ -260,6 +260,22 @@ Runs submitted (all distance 75, budget 125, level-1 epoch 10, 50 tasks):
 - level-2 epoch 50: as is; `level1.cost_last_n=1`; `level2.subgoal_index=2`
 - level-2 epochs 100, 250, 500 as is (500 when training ends)
 
+Results (2026-12-08):
+
+| run | success |
+|---|---|
+| **oracle subgoals** (expert frame 15 env steps further on per call) | **84%** |
+| level-2 epoch 25, as is | 16% |
+| level-2 epoch 100, as is | 26% |
+| level-2 epoch 50, `level1.cost_last_n=1` | 28% |
+| level-2 epoch 50, `level2.subgoal_index=2` | 28% |
+| level-2 epochs 50 / 250 / 500, as is | running |
+
+With good subgoals the lower level solves 84% (paper's hierarchical: 61%): subgoal following
+works, and the upper level's subgoals are the bottleneck. 50 tasks give a standard error of
+about 6 points, so 16 / 26 / 28 may differ by noise alone. Level-2 training ended at epoch 500
+(train 0.143, val 0.301).
+
 ## Gaps in the paper (Push-T)
 
 The paper doesn't state:
