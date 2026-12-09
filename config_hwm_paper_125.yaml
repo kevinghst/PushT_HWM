@@ -24,6 +24,7 @@ model:  # mock model only (main.py)
 level1:
   horizon: 5         # level-1 steps per plan
   cost_last_n: 2
+  action_cost_weight: 0.0  # H-JEPA's action-matching cost to the upper plan's first macro action (0: off, the paper's)
   max_context: null  # latents each rollout step looks back on; null: the predictor's window
   solver:
     num_samples: 1200

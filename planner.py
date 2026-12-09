@@ -53,7 +53,7 @@ def goal_cost(preds, goal, cost_last_n, metric="l1", proprio_weight=1.0):
 class HierarchicalPlanner:
     """cfg keys: action_dim, action_block, receding_horizon, cost.{metric, proprio_weight},
     row_chunk (rollouts scored at once; null: all),
-    level1.{horizon, shrink_to_budget, cost_last_n, max_context}, level2.{horizon (list, one entry per
+    level1.{horizon, shrink_to_budget, cost_last_n, max_context, action_cost_weight}, level2.{horizon (list, one entry per
     planning call), cost_last_n, max_context} or level2: null for flat planning."""
 
     def __init__(self, model, level1_solver, level2_solver, cfg):
@@ -98,20 +98,33 @@ class HierarchicalPlanner:
             preds, goal, level_cfg.cost_last_n, self.metric, self.proprio_weight
         )
 
-    def _chunked(self, rollout, cost, goal):
+    def _chunked(self, rollout, cost, goal, extra=None):
         """Candidates (B, S, ...) -> costs (B, S), rolled out and scored in chunks of
         samples so that at most `row_chunk` (B * samples) rollouts are held at once
-        (patch latents of every candidate's whole rollout do not fit in memory)."""
+        (patch latents of every candidate's whole rollout do not fit in memory).
+        extra: optional candidates (B, s, ...) -> (B, s) cost added per chunk."""
         row_chunk = self.cfg.get("row_chunk")
+
+        def score(u):
+            c = cost(rollout(u), goal)
+            return c if extra is None else c + extra(u)
 
         def cost_fn(u):
             b, s = u.shape[:2]
             step = s if not row_chunk else max(1, row_chunk // b)
-            return torch.cat(
-                [cost(rollout(u[:, i : i + step]), goal) for i in range(0, s, step)], dim=1
-            )
+            return torch.cat([score(u[:, i : i + step]) for i in range(0, s, step)], dim=1)
 
         return cost_fn
+
+    def _action_matching(self, target_macro):
+        """H-JEPA's lower-level action cost (`action_cost_weight`): the upper level's
+        action encoder turns each candidate level-1 plan (all its steps, one chunk) into a
+        macro action; squared error to the upper plan's first macro action, summed over
+        macro dims. target_macro (B, macro_dim) -> fn (B, S, T, A) -> (B, S)."""
+        w = float(self.cfg.level1.get("action_cost_weight") or 0.0)
+        if w == 0.0:
+            return None
+        return lambda a: w * (self.model.encode_macro(a) - target_macro[:, None]).square().sum(-1)
 
     @torch.inference_mode()
     def plan(self, obs, goal, call, subgoal=None):
@@ -124,6 +137,7 @@ class HierarchicalPlanner:
         n_envs = next(iter(goal_views.values())).shape[0]
 
         h2 = self.level2_horizon(call)
+        extra = None  # level-1 action-matching cost: only below a level-2 plan
         self.ran_level2 = subgoal is None and not (h2 is None or h2 <= 1)
         if subgoal is not None:
             pass
@@ -147,11 +161,13 @@ class HierarchicalPlanner:
             preds = self.model.rollout_high(z, macro_actions.unsqueeze(1), l2.get("max_context"))
             k = min(int(l2.get("subgoal_index") or 1), h2)
             subgoal = {name: v[:, 0, k : k + 1] for name, v in preds.items()}
+            extra = self._action_matching(macro_actions[:, 0])
 
         l1, cost = self.cfg.level1, self._cost(self.cfg.level1)
         return self.level1_solver.solve(
             cost_fn=self._chunked(
-                lambda a: self.model.rollout_low(z, a, l1.get("max_context")), cost, subgoal
+                lambda a: self.model.rollout_low(z, a, l1.get("max_context")), cost, subgoal,
+                extra=extra,
             ),
             n_envs=n_envs,
             horizon=self.level1_horizon(call),

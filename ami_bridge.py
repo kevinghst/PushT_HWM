@@ -124,6 +124,17 @@ class AmiHWM:
         emb = self._rollout(self.high, self._expand(z2, b, s), cond, True, max_context)
         return self._as_views(emb, b, s, z)
 
+    def encode_macro(self, actions):
+        """Level-1 action chunks (B, S, T, A), normalized -> macro actions (B, S, macro_dim):
+        the upper level's action encoder over the whole plan as one chunk."""
+        if not isinstance(self.high, HWMLevel2):
+            raise NotImplementedError("encode_macro needs a train_level2.py upper level")
+        b, s, t, a = actions.shape
+        mask = torch.zeros(b * s, 1, t, dtype=torch.bool, device=actions.device)
+        with self._autocast():
+            m = self.high.action_encoder.pool(actions.reshape(b * s, 1, t, a), mask)
+        return m.float().reshape(b, s, -1)
+
     def macro_action_prior(self):
         """The level-2 action encoder's training-time queue: CEM mean / std and clip box."""
         return _unwrap(self.high.action_encoder).macro_stats(self.clip_quantiles)
