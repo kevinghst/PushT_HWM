@@ -271,11 +271,22 @@ Results (2026-12-08):
 | level-2 epoch 50, `level2.subgoal_index=2` | 28% |
 | level-2 epoch 50, as is | 20% |
 | level-2 epoch 250, as is | 24% |
-| level-2 epoch 500, as is | running |
+| level-2 epoch 500, as is | 26% |
+| level-2 epoch 50, as is, planner seeds 42 / 43 / 44 | 20 / 24 / 26% (mean 23%) |
+| level-2 epoch 50, `cost_last_n=1`, seeds 42 / 43 / 44 | 28 / 18 / 20% (mean 22%) |
+| level-2 epoch 50, 40 upper-level CEM iterations | 20% |
+| level-2 epoch 50, `level2.max_context=1` | 20% |
 
-Across checkpoints 25-250 and the two tweaks, 16-28%: no clear winner at one seed.
-Submitted: level-2 epoch 50 as is and with `cost_last_n=1`, planner seeds 43 and 44 (noise
-estimate); level-2 epoch 50 with 40 upper-level CEM iterations; with `level2.max_context=1`.
+Everything lands at 16-28%; seed-to-seed spread alone is about +-4 points. Hierarchical
+(~23%) beats flat (12-14%) by about 10 points, against the paper's 61 vs 17. Neither the
+checkpoint, the lower-level cost window, a farther subgoal, a longer upper-level search nor
+a shorter upper-level history closes the gap; with expert subgoals the same lower level
+reaches 84%.
+
+Not yet tried: H-JEPA's lower-level action-matching cost (`action_cost_weight: 0.2` in both
+H-JEPA's and ami_jepa's Push-T configs): the upper level's action encoder turns the lower
+plan's actions into a macro action, scored against the upper plan's first macro action.
+The HWM paper does not mention it.
 
 With good subgoals the lower level solves 84% (paper's hierarchical: 61%): subgoal following
 works, and the upper level's subgoals are the bottleneck. 50 tasks give a standard error of
