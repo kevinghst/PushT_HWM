@@ -283,10 +283,11 @@ checkpoint, the lower-level cost window, a farther subgoal, a longer upper-level
 a shorter upper-level history closes the gap; with expert subgoals the same lower level
 reaches 84%.
 
-Not yet tried: H-JEPA's lower-level action-matching cost (`action_cost_weight: 0.2` in both
-H-JEPA's and ami_jepa's Push-T configs): the upper level's action encoder turns the lower
-plan's actions into a macro action, scored against the upper plan's first macro action.
-The HWM paper does not mention it.
+H-JEPA's lower-level action-matching cost (`level1.action_cost_weight: 0.2`, as in H-JEPA's
+and ami_jepa's Push-T configs; not in the HWM paper): the upper level's action encoder turns
+each lower plan (one 5-step chunk) into a macro action, scored by squared error against the
+upper plan's first macro action. Level-2 epoch 50, seeds 42 / 43 / 44: 14 / 24 / 20%
+(mean 19%; without it 23%). No gain.
 
 With good subgoals the lower level solves 84% (paper's hierarchical: 61%): subgoal following
 works, and the upper level's subgoals are the bottleneck. 50 tasks give a standard error of
